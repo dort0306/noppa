@@ -1,3 +1,4 @@
+import { createPlan, report, type EventKind } from './playback.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync, statSync } from 'node:fs'
@@ -15,7 +16,18 @@ export class Library {
     db.exec('PRAGMA busy_timeout=5000')
     // Only initialize an empty database. Unknown schemas need an explicit migration.
     const version = db.prepare('PRAGMA user_version').get()!.user_version
-    if (version === 1) return
+    // SQLite user_version is shared by unrelated applications. Check the catalog
+    // tables before applying any migration to a user-supplied file.
+    if (version === 1 || version === 2) {
+      const count = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type='table'
+        AND name IN ('sources','items','assets','bindings','locations','scans','coverage','folders')`).get()!.n
+      if (count !== 8) {
+        db.close()
+        throw Error('Unsupported database')
+      }
+    }
+    if (version === 2) return
+    if (version === 1) { this.initPlayback(); return }
     if (version !== 0 || db.prepare("SELECT 1 FROM sqlite_master WHERE type='table'").get()) {
       db.close()
       throw Error('Unsupported database')
@@ -51,6 +63,7 @@ export class Library {
       PRAGMA user_version=1;
       COMMIT;
     `)
+    this.initPlayback()
   }
 
   /** Reuse the source ID when a path resolves to an existing canonical root. */
@@ -89,6 +102,32 @@ export class Library {
   /** Return the persisted report even for partial, offline, or cancelled scans. */
   async scan(source: string, options?: Parameters<typeof scan>[2]) {
     return this.status(await scan(this.db, source, options))
+  }
+
+  // Additive migration keeps M1 media identities intact.
+  private initPlayback(): void {
+    try {
+      this.db.exec(`BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS playback(item TEXT PRIMARY KEY REFERENCES items,
+        asset TEXT REFERENCES assets, session TEXT UNIQUE, seq INTEGER DEFAULT 0,
+        state TEXT DEFAULT 'opening', position_ms INTEGER DEFAULT 0, watched INTEGER DEFAULT 0);
+      PRAGMA user_version=2;
+      COMMIT;`)
+    } catch (error) {
+      // Closing rolls back incomplete DDL and releases the write lock.
+      this.db.close()
+      throw error
+    }
+  }
+
+  plan(item: string) { return createPlan(this.db,item) }
+
+  report(session: string, seq: number, kind: EventKind, ms: number) {
+    return report(this.db,session,seq,kind,ms)
+  }
+
+  history(item: string) {
+    return this.db.prepare('SELECT * FROM playback WHERE item=?').get(item) ?? null
   }
 
   close() { this.db.close() }

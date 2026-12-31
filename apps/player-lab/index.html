@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Noppa · Playback lab</title>
+<style>
+body{margin:0;background:#101519;color:#ddd;font:15px system-ui}
+#stage{position:relative;height:calc(100vh - 86px);background:black}
+#video,#sub{position:absolute;inset:0;width:100%;height:100%}
+#sub{pointer-events:none}
+nav{display:flex;gap:12px;padding:12px}input{flex:1}output{padding:12px}
+</style>
+<div id="stage"><div id="video"></div><canvas id="sub"></canvas></div>
+<nav><button id="toggle">Pause</button><input type="range" min="0" value="0" id="seek">
+<select id="audio" aria-label="Audio"></select><select id="subs" aria-label="Subtitles"></select>
+<button id="full">Fullscreen</button></nav>
+<output>Loading…</output>
+<script src="avplayer.js"></script><script type="module" src="player.js"></script>

@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, renameSync, rmSync, statSync, readFileSync, readdirSync } from 'node:fs'
@@ -143,4 +144,48 @@ test('Missing subtree is retained and restored with stable IDs', async t => {
   renameSync(moved,folder)
   await library.scan(id)
   assert.deepEqual(library.list(),before)
+})
+
+test('A12 event ownership, replay and crash checkpoints', async t => {
+  const {library,root} = fixture(t)
+  await library.scan(String(library.add(root).id))
+  const id = String(library.list()[0].id)
+  const first = library.plan(id)
+  assert.ok(library.report(first.session,1,'progress',12000))
+  assert.ok(library.report(first.session,2,'paused',2000))
+  assert.ok(!library.report(first.session,2,'ended',12000))
+  const second = library.plan(id)
+  assert.equal(second.resumeMs,2000)
+  assert.ok(!library.report(first.session,3,'ended',15000))
+  assert.ok(library.report(second.session,1,'error',9000))
+  assert.ok(!library.report(second.session,2,'ended',9000))
+  const third = library.plan(id)
+  assert.equal(third.resumeMs,2000)
+  assert.ok(library.report(third.session,1,'ended',15000))
+  // Rewatch from the beginning without clearing the watched flag.
+  assert.equal(library.plan(id).resumeMs,0)
+  assert.equal(library.history(id)?.watched,1)
+})
+
+test('M1 catalog survives interrupted DDL and upgrades with stable IDs', async t => {
+  const {library,root} = fixture(t)
+  await library.scan(String(library.add(root).id))
+  const rows = library.list()
+  // Use a disposable copy so the simulated interruption cannot affect the fixture.
+  const file = join(root,'..','migration.sqlite')
+  const source = new DatabaseSync(join(root,'..','library.sqlite'))
+  source.prepare('VACUUM INTO ?').run(file)
+  source.close()
+  const copy = new DatabaseSync(file)
+  copy.exec('DROP TABLE playback; PRAGMA user_version=1')
+  copy.exec('BEGIN IMMEDIATE; CREATE TABLE playback(dummy); PRAGMA user_version=2')
+  copy.close()
+  const recovered = new DatabaseSync(file)
+  assert.equal(recovered.prepare('PRAGMA user_version').get()?.user_version,1)
+  recovered.close()
+  const upgraded = new Library(file)
+  try {
+    assert.deepEqual(upgraded.list(),rows)
+    assert.equal(upgraded.plan(String(rows[0].id)).resumeMs,0)
+  } finally { upgraded.close() }
 })

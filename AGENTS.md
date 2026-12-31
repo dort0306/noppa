@@ -9,11 +9,15 @@ Noppa is a local-first media library and player with a focus on anime. Use Noppa
 3. Distinguish adopted decisions, proposed interfaces, and observed behavior. Follow current Noppa decisions when legacy notes disagree. Keep essential contributor instructions in tracked files.
 4. Make the smallest change that delivers a verifiable result. Surface unresolved choices that could cause data loss, merge identities, or change watch history before committing to them.
 
+## Technical documentation
+
+Keep all technical documentation, including setup instructions, commands, design notes, roadmaps and test reports, under docs/ even though Git ignores it. Do not edit the root README.md.
+
 ## Code comments
 
 - Write English comments for each meaningful block of new or modified code, including tests, unless its intent is already clear from names and structure.
 - Explain why a choice matters, which assumptions must hold, and what happens on failure. Document public API contracts, units, persistence boundaries, and subtle edge cases near the relevant code.
-- Prefer a short block comment or JSDoc over line-by-line narration. Update or remove stale comments whenever behavior changes. Keep strict JSON valid by documenting configuration choices in the README.
+- Prefer a short block comment or JSDoc over line-by-line narration. Update or remove stale comments whenever behavior changes. Keep strict JSON valid by documenting configuration choices under docs/.
 
 ## Repository and architecture
 
@@ -25,7 +29,7 @@ Keep all Noppa product code in one monorepo. Change shared contracts, producers,
 - **Playback** in Core selects available resources and decides watch state. A client controller drives the player, maps file positions to item positions, and reports events. The player reports facts. Use the legacy PlayerHost only as a regression reference.
 - **Server** authenticates clients, authorizes access to specific resources, and transports requests and media. Never accept an arbitrary client path for remote reads. A local SMB source belongs to the local library. A remote library owns its own history.
 
-The desktop shell, player engine, package layout, and public API are open decisions. Validate candidates on representative media before choosing. Avoid speculative plugin infrastructure.
+Use embedded libmpv with native libass for desktop playback. On Windows, use a transparent WebView2 surface for Vue controls and danmaku. Keep the external mpv CLI as the regression control and libmedia + JASSUB for Web. The Windows lab host does not fix the production host language. Validate platform-specific integration on representative media before shipping. Avoid speculative plugin infrastructure.
 
 ## Protect the collection
 
@@ -44,4 +48,4 @@ Start with an offline CLI that adds a source, scans it, reports coverage and err
 - **Playback (A11-A13).** Play real media, exit, restart, and measure resume error. Order events by session and sequence so a backward seek works and stale reports cannot overwrite progress. Test duplicate events, manual stops, crashes, and part boundaries. A crash or the end of one part must not mark the whole item watched.
 - **Identity and recovery.** Cover merged episodes, split files, alternate editions, verified copies, manual corrections, and replacement at the same path. Test recovery before enabling migration or automatic relinking.
 
-Use actual workspace commands when available. Document new runnable commands in README.md. Add regression tests for fixes. Report changed behavior, commands run, results, simulated failures, and untested platforms. Keep hardware measurements separate from estimates.
+Use actual workspace commands when available. Document new runnable commands under docs/. Add regression tests for fixes. Report changed behavior, commands run, results, simulated failures, and untested platforms. Keep hardware measurements separate from estimates.
