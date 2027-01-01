@@ -69,6 +69,13 @@ export const steps = [
     CREATE TABLE metadata(provider TEXT,external TEXT,language TEXT,title TEXT,fetched INTEGER,
       PRIMARY KEY(provider,external,language));
   `,
+  `
+    ALTER TABLE items ADD COLUMN archived INTEGER DEFAULT 0;
+    ALTER TABLE locations ADD COLUMN observed REAL;
+    UPDATE locations SET observed=(SELECT modified FROM assets WHERE id=asset);
+    CREATE TABLE proofs(evidence TEXT PRIMARY KEY REFERENCES evidence,algorithm TEXT,digest TEXT,stamp TEXT,verified INTEGER);
+    CREATE INDEX by_digest ON proofs(digest);
+  `,
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */

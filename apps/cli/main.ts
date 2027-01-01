@@ -13,6 +13,8 @@ let playEngine: 'mpv' | 'native' = 'mpv'
 const usage = 'Usage: noppa add <folder> | sources | scan <source-id> | status [scan-id] | list [source-id] | play <item-id> [--engine native] | history <item-id>'
 // Structured commands accept one JSON object so shell quoting never changes a title.
 const operations = {
+  verify: (l:Library,p:Input)=>l.verify(p.evidence),
+  linkCopy: (l:Library,p:Input)=>l.linkCopy(p.evidence,p.asset),
   items: (l:Library,p:Input)=>l.items(p.source,p.limit,p.offset),
   detail: (l:Library,p:Input)=>l.detail(p.item),
   review: (l:Library,p:Input)=>l.review(p.item),
@@ -26,7 +28,7 @@ const operations = {
   worker: (l:Library)=>l.worker(),
   retry: (l:Library,p:Input)=>l.retry(p.id),
 }
-type Input = {item:string,source:string,revision:number,field:string,value:unknown,candidate:string,
+type Input = {evidence:string,asset:string,item:string,source:string,revision:number,field:string,value:unknown,candidate:string,
   provider:'tmdb'|'bangumi',language:string,enable:boolean,category?:'tv'|'movie',limit?:number,offset?:number,id:number}
 const print = (value: unknown) => console.log(JSON.stringify(value, null, 2))
 

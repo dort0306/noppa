@@ -50,9 +50,9 @@ export async function scan(db: DatabaseSync, source: string, options: Options = 
   let state = 'complete'
   const coverage = db.prepare('INSERT INTO coverage VALUES(?,?,?)')
   // Prepare once per scan to avoid recompiling SQL for each video.
-  const lookup = db.prepare('SELECT asset,bytes,modified FROM locations JOIN assets ON assets.id=asset WHERE source=? AND path=?')
-  const save = db.prepare(`INSERT INTO locations VALUES(?,?,?,?,'available',?)
-    ON CONFLICT(source,path) DO UPDATE SET asset=excluded.asset,state='available',seen=excluded.seen`)
+  const lookup = db.prepare('SELECT asset,bytes,observed modified FROM locations JOIN assets ON assets.id=asset WHERE source=? AND path=?')
+  const save = db.prepare(`INSERT INTO locations VALUES(?,?,?,?,'available',?,?)
+    ON CONFLICT(source,path) DO UPDATE SET asset=excluded.asset,state='available',seen=excluded.seen,observed=excluded.observed`)
   const item = db.prepare('INSERT INTO items(id,title,episode,recognition) VALUES(?,?,?,?)')
   const asset = db.prepare('INSERT INTO assets VALUES(?,?,?)')
   const bind = db.prepare('INSERT INTO bindings(item,asset) VALUES(?,?)')
@@ -103,7 +103,7 @@ export async function scan(db: DatabaseSync, source: string, options: Options = 
             bind.run(itemId,assetId)
           }
           // Refresh seen even for unchanged files so the absence check below keeps them available.
-          save.run(source,path,parent,assetId!)
+          save.run(source,path,parent,assetId!,id,video.modified)
         }
         // Only this directory has been fully read. Pending children still have earlier scan IDs.
         db.prepare("UPDATE locations SET state='missing' WHERE source=? AND parent=? AND seen<>?")

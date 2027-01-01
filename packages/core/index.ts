@@ -1,3 +1,4 @@
+import { verify, linkCopy } from './verify.ts'
 import { worker } from './jobs.ts'
 import { correct } from './recognition.ts'
 import { authorize, search, localized, type Provider } from './metadata.ts'
@@ -43,7 +44,7 @@ export class Library {
         CASE WHEN s.state='offline' THEN 'offline' ELSE l.state END AS availability
       FROM locations l JOIN sources s ON s.id=l.source JOIN assets a ON a.id=l.asset
       JOIN bindings b ON b.asset=a.id JOIN items i ON i.id=b.item
-      WHERE ? IS NULL OR l.source=? ORDER BY l.source,l.path,b.part
+      WHERE i.archived=0 AND (? IS NULL OR l.source=?) ORDER BY l.source,l.path,b.part
     `).all(source ?? null, source ?? null)
   }
 
@@ -51,9 +52,9 @@ export class Library {
   items(source?: string, limit = 50, offset = 0) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500 ||
         !Number.isSafeInteger(offset) || offset < 0) throw Error('Invalid page')
-    return this.db.prepare(`SELECT i.* FROM items i WHERE ? IS NULL OR EXISTS (
+    return this.db.prepare(`SELECT i.* FROM items i WHERE i.archived=0 AND (? IS NULL OR EXISTS (
       SELECT 1 FROM bindings b JOIN locations l ON b.asset=l.asset
-      WHERE b.item=i.id AND l.source=?) ORDER BY i.id LIMIT ? OFFSET ?`)
+      WHERE b.item=i.id AND l.source=?)) ORDER BY i.id LIMIT ? OFFSET ?`)
       .all(source ?? null,source ?? null,limit,offset)
   }
 
@@ -64,11 +65,14 @@ export class Library {
       CASE WHEN s.state='offline' THEN 'offline' ELSE coalesce(l.state,'missing') END availability
       FROM bindings b LEFT JOIN locations l ON l.asset=b.asset LEFT JOIN sources s ON s.id=l.source
       WHERE b.item=? ORDER BY b.part,l.source,l.path`).all(id)
-    const evidence = this.db.prepare(`SELECT DISTINCT e.* FROM evidence e JOIN bindings b ON b.asset=e.asset
+    const evidence = this.db.prepare(`SELECT DISTINCT e.*,p.digest,p.verified FROM evidence e LEFT JOIN proofs p ON p.evidence=e.id JOIN bindings b ON b.asset=e.asset
       WHERE b.item=?`).all(id)
     const locks = this.db.prepare('SELECT field,value FROM locks WHERE item=?').all(id)
     return {item,bindings,history:this.history(id),evidence,locks,candidates:this.review(id)}
   }
+
+  verify(evidence:string,signal?:AbortSignal) { return verify(this.db,evidence,signal) }
+  linkCopy(evidence:string,asset:string) { return linkCopy(this.db,evidence,asset) }
 
   review(item:string) {
     return this.db.prepare('SELECT * FROM candidates WHERE item=? ORDER BY rowid DESC').all(item)

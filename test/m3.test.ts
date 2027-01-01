@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { statSync, utimesSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Library } from '../packages/core/index.ts'
@@ -19,6 +19,31 @@ async function fixture(t:TestContext,names:string[]) {
   const id = (name:string)=>String(lib.list().find(r=>r.path===name)!.id)
   return {lib,root,source,file,id}
 }
+
+test('A19 preserved mtime replacement and verified recovery',async t=>{
+  const {root,lib,source,id}=await fixture(t,['one.mkv'])
+  const file=join(root,'one.mkv')
+  const item=id('one.mkv')
+  const asset=String(lib.detail(item).bindings[0].asset)
+  const evidence=String(lib.detail(item).evidence[0].id)
+  await lib.verify(evidence)
+  lib.report(lib.plan(item).session,1,'paused',60000)
+  const time=statSync(file).mtime
+  writeFileSync(file,'two.mkv')
+  utimesSync(file,time,time)
+  const replacement=await lib.verify(evidence)
+  assert.ok(replacement.replaced)
+  assert.equal(lib.history(id('one.mkv')),null)
+  assert.throws(()=>lib.linkCopy(replacement.evidence,asset),/Unverified/)
+  assert.throws(()=>lib.plan(item))
+  writeFileSync(join(root,'other.mkv'),'one.mkv')
+  await lib.scan(source)
+  const copy=String(lib.detail(id('other.mkv')).evidence[0].id)
+  assert.equal((await lib.verify(copy)).copies[0].asset,asset)
+  lib.linkCopy(copy,asset)
+  assert.equal(lib.plan(item).resumeMs,60000)
+  assert.equal(lib.items().length,2)
+})
 
 test('AI01 offline evidence round-trips and never splits a range',()=>{
   const parsed = parseFilename('[推しの子] 星🌟 / Star II - 01–02 [BD][CHS&JP][1080p][EB7E9CB6].mkv')
