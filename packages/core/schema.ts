@@ -76,6 +76,17 @@ export const steps = [
     CREATE TABLE proofs(evidence TEXT PRIMARY KEY REFERENCES evidence,algorithm TEXT,digest TEXT,stamp TEXT,verified INTEGER);
     CREATE INDEX by_digest ON proofs(digest);
   `,
+  `
+    CREATE TABLE analysis(asset TEXT PRIMARY KEY REFERENCES assets,info TEXT,thumbnail TEXT);
+    CREATE TABLE franchises(id TEXT PRIMARY KEY,title TEXT NOT NULL);
+    CREATE TABLE members(franchise TEXT REFERENCES franchises,work TEXT REFERENCES works,ordinal INTEGER,
+      PRIMARY KEY(franchise,work),UNIQUE(franchise,ordinal));
+    CREATE TRIGGER analyze_job AFTER INSERT ON evidence BEGIN
+      INSERT INTO jobs(kind,target,version) VALUES('probe',new.id,'ff-1'),('thumbnail',new.id,'ff-1');
+    END;
+    INSERT INTO jobs(kind,target,version) SELECT 'probe',id,'ff-1' FROM evidence;
+    INSERT INTO jobs(kind,target,version) SELECT 'thumbnail',id,'ff-1' FROM evidence;
+  `,
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */

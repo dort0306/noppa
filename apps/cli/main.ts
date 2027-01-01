@@ -13,6 +13,10 @@ let playEngine: 'mpv' | 'native' = 'mpv'
 const usage = 'Usage: noppa add <folder> | sources | scan <source-id> | status [scan-id] | list [source-id] | play <item-id> [--engine native] | history <item-id>'
 // Structured commands accept one JSON object so shell quoting never changes a title.
 const operations = {
+  groups: (l:Library)=>l.groups(),
+  createGroup: (l:Library,p:Input)=>l.createGroup(p.kind,p.title),
+  assign: (l:Library,p:Input)=>l.assign(p.item,p.revision,p.work),
+  members: (l:Library,p:Input)=>l.members(p.franchise,p.works),
   verify: (l:Library,p:Input)=>l.verify(p.evidence),
   linkCopy: (l:Library,p:Input)=>l.linkCopy(p.evidence,p.asset),
   items: (l:Library,p:Input)=>l.items(p.source,p.limit,p.offset),
@@ -28,7 +32,7 @@ const operations = {
   worker: (l:Library)=>l.worker(),
   retry: (l:Library,p:Input)=>l.retry(p.id),
 }
-type Input = {evidence:string,asset:string,item:string,source:string,revision:number,field:string,value:unknown,candidate:string,
+type Input = {kind:'work'|'franchise',title:string,work:string|null,franchise:string,works:string[],evidence:string,asset:string,item:string,source:string,revision:number,field:string,value:unknown,candidate:string,
   provider:'tmdb'|'bangumi',language:string,enable:boolean,category?:'tv'|'movie',limit?:number,offset?:number,id:number}
 const print = (value: unknown) => console.log(JSON.stringify(value, null, 2))
 

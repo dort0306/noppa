@@ -45,6 +45,26 @@ test('A19 preserved mtime replacement and verified recovery',async t=>{
   assert.equal(lib.items().length,2)
 })
 
+test('A14 failed thumbnail remains retryable and franchise order survives restart',async t=>{
+  const {lib,file,id}=await fixture(t,['bad.mkv','bad2.mkv'])
+  const a=lib.createGroup('work','A'), b=lib.createGroup('work','B')
+  const f=lib.createGroup('franchise','Series')
+  lib.assign(id('bad.mkv'),0,a.id)
+  lib.assign(id('bad2.mkv'),0,b.id)
+  lib.members(f.id,[b.id,a.id])
+  assert.throws(()=>lib.members(f.id,[a.id,a.id]))
+  await lib.worker()
+  const reopened=new Library(file)
+  try {
+    const failed=reopened.jobs().find(j=>j.kind==='thumbnail' && j.state==='failed')!
+    reopened.retry(Number(failed.id))
+    assert.deepEqual(reopened.groups().franchises[0].members.map(m=>m.work),[b.id,a.id])
+    reopened.members(f.id,[a.id])
+    assert.equal(reopened.groups().works.length,2)
+    assert.ok(reopened.plan(id('bad.mkv')))
+  } finally {reopened.close()}
+})
+
 test('AI01 offline evidence round-trips and never splits a range',()=>{
   const parsed = parseFilename('[推しの子] 星🌟 / Star II - 01–02 [BD][CHS&JP][1080p][EB7E9CB6].mkv')
   for (const f of parsed.fields) assert.equal(parsed.raw.slice(f.start,f.end),f.value)

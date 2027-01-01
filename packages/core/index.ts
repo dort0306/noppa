@@ -2,7 +2,7 @@ import { verify, linkCopy } from './verify.ts'
 import { worker } from './jobs.ts'
 import { correct } from './recognition.ts'
 import { authorize, search, localized, type Provider } from './metadata.ts'
-import { migrate } from './schema.ts'
+import { atomic, migrate } from './schema.ts'
 import { createPlan, report, type EventKind } from './playback.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
@@ -61,14 +61,47 @@ export class Library {
   detail(id: string) {
     const item = this.db.prepare('SELECT * FROM items WHERE id=?').get(id)
     if (!item) throw Error('Unknown item')
-    const bindings = this.db.prepare(`SELECT b.*,l.source,l.path,
+    const bindings = this.db.prepare(`SELECT b.*,l.source,l.path,a.info,a.thumbnail,
       CASE WHEN s.state='offline' THEN 'offline' ELSE coalesce(l.state,'missing') END availability
-      FROM bindings b LEFT JOIN locations l ON l.asset=b.asset LEFT JOIN sources s ON s.id=l.source
+      FROM bindings b LEFT JOIN analysis a ON a.asset=b.asset LEFT JOIN locations l ON l.asset=b.asset LEFT JOIN sources s ON s.id=l.source
       WHERE b.item=? ORDER BY b.part,l.source,l.path`).all(id)
     const evidence = this.db.prepare(`SELECT DISTINCT e.*,p.digest,p.verified FROM evidence e LEFT JOIN proofs p ON p.evidence=e.id JOIN bindings b ON b.asset=e.asset
       WHERE b.item=?`).all(id)
     const locks = this.db.prepare('SELECT field,value FROM locks WHERE item=?').all(id)
     return {item,bindings,history:this.history(id),evidence,locks,candidates:this.review(id)}
+  }
+
+  createGroup(kind:'work'|'franchise',title:string) {
+    if (typeof title!=='string' || !title.trim() || !['work','franchise'].includes(kind)) throw Error('Invalid group')
+    const id=randomUUID()
+    this.db.prepare(kind==='work'?'INSERT INTO works VALUES(?,?)':'INSERT INTO franchises VALUES(?,?)').run(id,title)
+    return {id,title}
+  }
+
+  assign(item:string,revision:number,work:string|null) {
+    if (!this.db.prepare('UPDATE items SET work=?,revision=revision+1 WHERE id=? AND revision=? AND archived=0')
+      .run(work,item,revision).changes) throw Error('Revision conflict')
+    return {revision:revision+1}
+  }
+
+  groups() {
+    const works=this.db.prepare('SELECT * FROM works ORDER BY title,id').all()
+    const franchises=this.db.prepare('SELECT * FROM franchises ORDER BY title,id').all().map(f=>({
+      ...f,members:this.db.prepare('SELECT work,ordinal FROM members WHERE franchise=? ORDER BY ordinal').all(f.id)
+    }))
+    return {works,franchises}
+  }
+
+  /** Replace the ordered membership atomically. Omitting a work only detaches it. */
+  members(franchise:string,works:string[]) {
+    return atomic(this.db,()=>{
+      if (!Array.isArray(works) || !works.every(w=>typeof w==='string') ||
+          !this.db.prepare('SELECT 1 FROM franchises WHERE id=?').get(franchise)) throw Error('Invalid members')
+      this.db.prepare('DELETE FROM members WHERE franchise=?').run(franchise)
+      const add=this.db.prepare('INSERT INTO members VALUES(?,?,?)')
+      works.forEach((work,i)=>add.run(franchise,work,i))
+      return {franchise,works}
+    })
   }
 
   verify(evidence:string,signal?:AbortSignal) { return verify(this.db,evidence,signal) }
