@@ -1,10 +1,11 @@
+import { infer, processor } from './parser.ts'
 import { extname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { atomic } from './schema.ts'
 
 /** Evidence offsets address the unmodified UTF-16 input, end exclusive. */
-export function parseFilename(raw: string) {
+function fallback(raw: string) {
   const stem = raw.slice(0,raw.length-extname(raw).length)
   const fields: {kind:string,value:string,start:number,end:number}[] = []
   const warnings: string[] = []
@@ -51,6 +52,34 @@ export function parseFilename(raw: string) {
   return {raw,version:'rules-1',fields,warnings}
 }
 
+/** Keep the original model spans for review, even when catalog safeguards override a guess. */
+export function parseFilename(raw:string) {
+  const local=fallback(raw)
+  try {
+    const {spans,offsets}=infer(raw)
+    const kinds:Record<string,string>={SOURCE:'edition',SUBTITLE:'language',RESOLUTION:'technical',
+      VIDEO:'technical',AUDIO:'technical'}
+    const fields=spans.map(([a,b,label])=>{
+      const start=offsets[a],end=offsets[b]
+      if (start===undefined || end===undefined || end<=start) throw Error('Invalid span')
+      return {start,end,kind:kinds[label]??label.toLowerCase(),value:raw.slice(start,end)}
+    })
+    // A release group, a movie ordinal and an episode range must never become an automatic match.
+    const group=local.fields.find(f=>f.kind==='group')
+    const range=local.warnings.includes('range-needs-boundaries')
+    const movie=/剧场版|劇場版/u.test(raw)
+    const safe=fields.filter(f=>!(f.kind==='title' && group && f.start<group.end) &&
+      !(f.kind==='episode' && (movie || range)) && !(range && f.kind==='title'))
+    for (const field of local.fields) {
+      if (!safe.some(f=>f.kind===field.kind) || range && field.kind==='title') safe.push(field)
+    }
+    return {raw,version:processor,fields:safe,warnings:local.warnings,spans}
+  } catch {
+    local.warnings.push('rc1-unavailable')
+    return local
+  }
+}
+
 /** Recompute display values without changing identity or clearing other field locks. */
 export function refresh(db:DatabaseSync,item:string) {
   const locks = Object.fromEntries(db.prepare('SELECT field,value FROM locks WHERE item=?')
@@ -62,7 +91,7 @@ export function refresh(db:DatabaseSync,item:string) {
     JOIN bindings b ON b.asset=e.asset AND b.item=i.id
     WHERE c.item=? AND c.provider='local' AND i.recognition!='manual'
       AND (SELECT count(*) FROM bindings WHERE item=i.id)=1
-    ORDER BY c.rowid LIMIT 1`).get(item)
+    ORDER BY c.rowid DESC LIMIT 1`).get(item)
   const original = JSON.parse(String(db.prepare('SELECT original FROM items WHERE id=?').get(item)!.original))
   db.prepare('UPDATE items SET title=?,season=?,episode=? WHERE id=?').run(
     locks.title ?? confirmed?.title ?? local?.title ?? original.title,
@@ -76,11 +105,13 @@ export function recordParse(db:DatabaseSync,id:string,parsed:ReturnType<typeof p
   const title = value('title')
   if (!title) return
   const season = value('season')
-  const number = season && (Number(season) || ['','','II','III','IV','V'].indexOf(season))
+  const roman=['I','II','III','IV','V'].indexOf(season??'')
+  const number=roman>=0?roman+1:season?.match(/\d+/)?.[0]
+  const episode=value('episode')?.match(/^(?:EP?)?(\d{1,4})$/i)?.[1]
   for (const row of db.prepare(`SELECT DISTINCT i.id,i.revision FROM evidence e JOIN bindings b ON b.asset=e.asset
     JOIN items i ON i.id=b.item WHERE e.id=?`).all(id)) {
     db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),row.id,id,'local',
-      null,null,title,number ?? null,value('through') ? null : Number(value('episode')) || null,
+      null,null,title,number==null?null:Number(number),value('through') || !episode ? null : Number(episode),
       JSON.stringify([parsed.version,...parsed.warnings]),row.revision)
     // Automatic parses never choose between competing files or overwrite a manual choice.
     if (db.prepare(`SELECT 1 FROM items i JOIN bindings b ON b.item=i.id

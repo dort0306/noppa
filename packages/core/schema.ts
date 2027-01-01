@@ -111,6 +111,16 @@ export const steps = [
     UPDATE playback SET session=NULL;
     CREATE TABLE legacy_history AS SELECT * FROM playback;
   `,
+  `
+    -- Keep earlier observations and confirmations. Retire old leases before reparsing.
+    DROP TRIGGER parse_job;
+    CREATE TRIGGER parse_job AFTER INSERT ON evidence BEGIN
+      INSERT INTO jobs(kind,target,version) VALUES('parse',new.id,'noppa-parser@0.1.0-rc.1/cpu');
+    END;
+    UPDATE jobs SET state='stale',token=NULL WHERE kind='parse' AND state<>'done';
+    INSERT INTO jobs(kind,target,version)
+      SELECT 'parse',e.id,'noppa-parser@0.1.0-rc.1/cpu' FROM evidence e JOIN locations USING(source,path,asset);
+  `,
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */
