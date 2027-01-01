@@ -195,6 +195,20 @@ sealed class Player : Form {
 static class Program {
     [STAThread]
     static int Main(string[] args) {
+        // Independent production bridge entry: no media path is accepted here,
+        // and stdout is reserved exclusively for the JSONL protocol.
+        if(args.Length==1 && args[0]=="--bridge") {
+            Console.OutputEncoding=new System.Text.UTF8Encoding(false);
+            ApplicationConfiguration.Initialize();
+            Application.ThreadException+=(_,e)=>{
+                Console.Error.WriteLine("bridge: ui "+e.Exception.GetType().Name);
+                Environment.Exit(1);
+            };
+            using var bridge=new BridgeHost();
+            Console.CancelKeyPress+=(_,e)=>{e.Cancel=true;bridge.HostCancel();};
+            Application.Run(bridge);
+            return bridge.Result;
+        }
         if(args.Length!=1 || !File.Exists(args[0])) return 2;
         ApplicationConfiguration.Initialize();
         Application.ThreadException+=(_,e)=>{Console.WriteLine("stage "+e.Exception.GetType().Name);Environment.Exit(1);};
