@@ -32,7 +32,7 @@ export function publish(db:DatabaseSync,asset:string,kind:string,token:string,da
       .run(asset,JSON.stringify(info))
     return
   }
-  const dir=join(dirname(String(db.prepare('PRAGMA database_list').get()!.file)),'noppa-thumbnails')
+  const dir=join(realpathSync.native(dirname(String(db.prepare('PRAGMA database_list').get()!.file))),'noppa-thumbnails')
   for (const row of db.prepare('SELECT root FROM sources').all()) {
     const rel=relative(String(row.root),dir)
     if (!isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+sep)) throw Error('Cache inside source')
