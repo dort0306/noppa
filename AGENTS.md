@@ -9,6 +9,17 @@ Noppa is a local-first media library and player with a focus on anime. Use Noppa
 3. Distinguish adopted decisions, proposed interfaces, and observed behavior. Follow current Noppa decisions when legacy notes disagree. Keep essential contributor instructions in tracked files.
 4. Make the smallest change that delivers a verifiable result. Surface unresolved choices that could cause data loss, merge identities, or change watch history before committing to them.
 
+## Git workflow
+
+- The user explicitly authorizes automatic local Git commits after each completed coding task.
+- Run relevant tests and type checks before committing.
+- Commit only changes made as part of the current task. Preserve unrelated and pre-existing user changes, including staged changes.
+- Use Conventional Commits with concise English messages.
+- Create one commit per logically independent change.
+- Do not commit when relevant tests or type checks fail, unless explicitly instructed by the user.
+- Never push, amend, rebase, reset, or force-push without explicit user authorization.
+- Report the commit hash and summary after completion. If a commit is blocked, explain why.
+
 ## Technical documentation
 
 Keep all technical documentation, including setup instructions, commands, design notes, roadmaps and test reports, under docs/ even though Git ignores it. Do not edit the root README.md.
