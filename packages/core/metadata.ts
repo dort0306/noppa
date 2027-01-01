@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { atomic } from './schema.ts'
+import { enhance, localInput } from './enhance.ts'
+import type { Reviewer } from './inference.ts'
 
 export type Provider = 'bangumi'|'tmdb'
 export function authorize(db:DatabaseSync,source:string,provider:Provider,enable:boolean) {
@@ -26,26 +28,36 @@ type Hit = {id:number,name?:string,name_cn?:string,title?:string,date?:string,re
 
 /** Only send extracted title evidence. No online call is made by scanning or browsing. */
 export async function search(db:DatabaseSync,item:string,source:string,provider:Provider,
-  language:string,category:'tv'|'movie'='tv',request=fetch,refresh=false) {
+  language:string,category:'tv'|'movie'='tv',request=fetch,refresh=false,signal?:AbortSignal,review?:Reviewer) {
   if (!['zh-CN','ja-JP','en-US'].includes(language) || !['tv','movie'].includes(category)) throw Error('Invalid filters')
   const grant = () => db.prepare('SELECT * FROM grants WHERE source=? AND provider=? AND until_ms<=?')
     .get(source,provider,Date.now())
-  const input = db.prepare(`SELECT c.*,i.revision currentRevision,e.parsed FROM candidates c
-    JOIN items i ON i.id=c.item JOIN evidence e ON e.id=c.evidence JOIN locations l USING(source,path,asset)
-    JOIN bindings b ON b.asset=e.asset AND b.item=i.id
-    WHERE c.item=? AND e.source=? AND c.provider='local' ORDER BY c.rowid DESC`).get(item,source)
+  if (!['bangumi','tmdb'].includes(provider) || typeof refresh!=='boolean') throw Error('Invalid search')
+  const input=localInput(db,item,source)
   if (!input) throw Error('No title evidence')
+  const generation=()=>db.prepare('SELECT token FROM inference_grant').get()?.token
+  const tokenAtStart=generation()
+  const originalGrant=grant()?.token
+  const decision=tokenAtStart ? await enhance(db,item,source,signal,review) : undefined
+  // A pending review cannot be bypassed by a concurrent cache lookup or a second search.
+  const checkCurrent=()=>{
+    const current=localInput(db,item,source)
+    if (signal?.aborted || generation()!==tokenAtStart || current?.id!==input.id ||
+        current?.currentRevision!==input.currentRevision) throw Error('Stale metadata')
+  }
+  checkCurrent()
+  if (decision && ['running','stale','cancelled','conflict','invalid'].includes(decision.status))
+    throw Error('Title review required')
   const fields: {kind:string,value:string}[] = JSON.parse(String(input.parsed)).fields
-  const title = String(input.title)
+  const title = decision?.title ?? String(input.title)
   const year = fields.find(f=>f.kind==='year')?.value
-  if (title.length>160 || /[\\/:]/.test(title) || !fields.some(f=>f.kind==='title' && f.value===title)) throw Error('Unsafe title')
+  if (title.length>160 || /[\\/:]/.test(title) || (!decision?.title && !fields.some(f=>f.kind==='title' && f.value===title))) throw Error('Unsafe title')
   // Only validated filename evidence participates in cache lookup. Keep the cache local
   // to a source, and never infer that two items with the same query are the same show.
-  if (typeof refresh!=='boolean') throw Error('Invalid refresh flag')
   const key=JSON.stringify([source,provider,category,language,title,year])
   const cached=refresh?undefined:db.prepare('SELECT * FROM search_cache WHERE key=?').get(key)
   const auth = grant()
-  if (!cached && !auth) throw Error('Provider disabled or paused')
+  if (!cached && (!auth || auth.token!==originalGrant)) throw Error('Provider disabled or paused')
   const bgm = provider==='bangumi'
   const token = process.env.NOPPA_TMDB_TOKEN
   if (!cached && !bgm && !token) throw Error('Missing TMDB credential')
@@ -54,6 +66,7 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
   if (!bgm) headers.Authorization='Bearer '+token
   async function call(url:string,body?:string) {
     for (let attempt=0;attempt<3;attempt++) {
+      checkCurrent()
       if (grant()?.token!==auth!.token) throw Error('Grant expired')
       let response
       try {
@@ -89,6 +102,7 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
     unique.set(id,detail)
   }
   return atomic(db,()=>{
+    checkCurrent()
     if ((!cached && grant()?.token!==auth!.token) || !db.prepare(`SELECT 1 FROM items i JOIN bindings b ON i.id=b.item
       JOIN evidence e ON e.asset=b.asset JOIN locations l USING(source,path,asset)
       WHERE i.id=? AND i.revision=? AND e.id=?`).get(item,input.currentRevision,input.evidence)) throw Error('Stale metadata')

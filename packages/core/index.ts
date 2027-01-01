@@ -1,6 +1,8 @@
 import { organize, type Arrangement } from './organize.ts'
 import { verify, linkCopy } from './verify.ts'
 import { worker } from './jobs.ts'
+import { installInference } from './inference.ts'
+import { configureInference, enhance, inferenceStatus } from './enhance.ts'
 import { correct } from './recognition.ts'
 import { authorize, search, localized, type Provider } from './metadata.ts'
 import { atomic, migrate } from './schema.ts'
@@ -122,8 +124,12 @@ export class Library {
   confirm(item:string,revision:number,candidate:string) { return this.edit(item,revision,'match',candidate) }
   unlock(item:string,revision:number,field:string) { return correct(this.db,item,revision,field,null,true) }
   authorize(source:string,provider:Provider,enable:boolean) { return authorize(this.db,source,provider,enable) }
-  search(item:string,source:string,provider:Provider,language:string,category?:'tv'|'movie',request?:typeof fetch,refresh=false) {
-    return search(this.db,item,source,provider,language,category,request,refresh)
+  installInference(archive:string,signal:AbortSignal) { return installInference(archive,signal) }
+  configureInference(enable:boolean,budget?:number) { return configureInference(this.db,enable,budget) }
+  inferenceStatus() { return inferenceStatus(this.db) }
+  enhance(item:string,source:string,signal?:AbortSignal) { return enhance(this.db,item,source,signal) }
+  search(item:string,source:string,provider:Provider,language:string,category?:'tv'|'movie',request?:typeof fetch,refresh=false,signal?:AbortSignal) {
+    return search(this.db,item,source,provider,language,category,request,refresh,signal)
   }
   localized(item:string,language:string) { return localized(this.db,item,language) }
   worker(signal?:AbortSignal) { return worker(this.db,signal) }

@@ -124,6 +124,15 @@ export const steps = [
   `
     CREATE TABLE search_cache(key TEXT PRIMARY KEY,hits TEXT NOT NULL,fetched INTEGER NOT NULL);
   `,
+  `
+    -- No row means standard recognition. Each explicit grant owns a finite budget.
+    CREATE TABLE inference_grant(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+      token TEXT NOT NULL, remaining INTEGER NOT NULL, failures INTEGER NOT NULL);
+    CREATE TABLE title_reviews(id TEXT PRIMARY KEY, item TEXT REFERENCES items,
+      candidate TEXT REFERENCES candidates, revision INTEGER, token TEXT, policy TEXT,
+      bundle TEXT, state TEXT, expires INTEGER, suggestion TEXT REFERENCES candidates,
+      UNIQUE(candidate,revision,token,policy,bundle));
+  `,
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */
