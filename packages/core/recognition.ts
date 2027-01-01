@@ -56,7 +56,13 @@ export function refresh(db:DatabaseSync,item:string) {
   const locks = Object.fromEntries(db.prepare('SELECT field,value FROM locks WHERE item=?')
     .all(item).map(r=>[String(r.field),JSON.parse(String(r.value))]))
   const confirmed = db.prepare('SELECT * FROM candidates WHERE item=? AND id=?').get(item,locks.match ?? null)
-  const local = db.prepare("SELECT * FROM candidates WHERE item=? AND provider='local' ORDER BY rowid DESC").get(item)
+  // Explicitly created items and multi-file cuts have no unambiguous default filename.
+  const local = db.prepare(`SELECT c.* FROM candidates c JOIN items i ON i.id=c.item
+    JOIN evidence e ON c.evidence=e.id JOIN locations l USING(source,path,asset)
+    JOIN bindings b ON b.asset=e.asset AND b.item=i.id
+    WHERE c.item=? AND c.provider='local' AND i.recognition!='manual'
+      AND (SELECT count(*) FROM bindings WHERE item=i.id)=1
+    ORDER BY c.rowid LIMIT 1`).get(item)
   const original = JSON.parse(String(db.prepare('SELECT original FROM items WHERE id=?').get(item)!.original))
   db.prepare('UPDATE items SET title=?,season=?,episode=? WHERE id=?').run(
     locks.title ?? confirmed?.title ?? local?.title ?? original.title,
@@ -77,7 +83,10 @@ export function recordParse(db:DatabaseSync,id:string,parsed:ReturnType<typeof p
       null,null,title,number ?? null,value('through') ? null : Number(value('episode')) || null,
       JSON.stringify([parsed.version,...parsed.warnings]),row.revision)
     // Automatic parses never choose between competing files or overwrite a manual choice.
-    if (db.prepare('SELECT count(*) n FROM bindings WHERE item=?').get(row.id)?.n===1) refresh(db,String(row.id))
+    if (db.prepare(`SELECT 1 FROM items i JOIN bindings b ON b.item=i.id
+      WHERE i.id=? AND i.recognition!='manual' GROUP BY i.id HAVING count(*)=1`).get(row.id)) {
+      refresh(db,String(row.id))
+    }
   }
 }
 

@@ -28,6 +28,7 @@ function location(db:DatabaseSync,id:string) {
 
 /** A full stream is the only copy evidence. A first hash cannot authenticate past playback. */
 export async function verify(db:DatabaseSync,id:string,signal?:AbortSignal) {
+  signal?.throwIfAborted()
   const row = location(db,id)
   const handle = await open(row.file,'r')
   const hash = createHash('sha256')
@@ -36,6 +37,7 @@ export async function verify(db:DatabaseSync,id:string,signal?:AbortSignal) {
     for await (const chunk of handle.createReadStream({autoClose:false,signal})) hash.update(chunk)
     if (stamp(await handle.stat({bigint:true}))!==row.stamp) throw Error('File changed')
   } finally { await handle.close() }
+  signal?.throwIfAborted()
   const digest = hash.digest('hex')
   return atomic(db,()=>{
     const now = location(db,id)
@@ -43,7 +45,9 @@ export async function verify(db:DatabaseSync,id:string,signal?:AbortSignal) {
     const info = statSync(row.file)
     let target=id
     const previous = db.prepare('SELECT digest FROM proofs JOIN evidence ON evidence.id=proofs.evidence WHERE asset=?').get(row.asset)
-    const unproven = !previous && db.prepare('SELECT 1 FROM playback WHERE asset=? AND position_ms>0').get(row.asset)
+    const unproven = !previous && db.prepare(`SELECT 1 FROM playback WHERE asset=? AND (position_ms>0 OR watched=1)
+      UNION ALL SELECT 1 FROM checkpoints c JOIN bindings b ON c.binding=b.id WHERE b.asset=? AND c.offset_ms>0`)
+      .get(row.asset,row.asset)
     // Preserve the old binding and its checkpoint, even if it no longer has a location.
     if (previous && previous.digest!==digest || unproven || info.size!==row.bytes) {
       const item=randomUUID(), asset=randomUUID()
