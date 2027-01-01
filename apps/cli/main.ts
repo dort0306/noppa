@@ -9,15 +9,18 @@ import { PlaybackController } from '../../packages/core/controller.ts'
 const args = process.argv.slice(2)
 const command = args[0]
 let arg: string | undefined
+let timeline:string|undefined
 let playEngine: 'mpv' | 'native' = 'mpv'
-const usage = 'Usage: noppa add <folder> | sources | scan <source-id> | status [scan-id] | list [source-id] | play <item-id> [--engine native] | history <item-id>'
+const usage = 'Usage: noppa add <folder> | sources | scan <source-id> | status [scan-id] | list [source-id] | play <item-id> [--engine native] [--timeline id] | history <item-id>'
 // Structured commands accept one JSON object so shell quoting never changes a title.
 const operations = {
+  preview: (l:Library,p:Input)=>l.preview(p),
+  arrange: (l:Library,p:Input)=>l.arrange(p),
   groups: (l:Library)=>l.groups(),
   createGroup: (l:Library,p:Input)=>l.createGroup(p.kind,p.title),
   assign: (l:Library,p:Input)=>l.assign(p.item,p.revision,p.work),
   members: (l:Library,p:Input)=>l.members(p.franchise,p.works),
-  verify: (l:Library,p:Input)=>l.verify(p.evidence),
+  verify: (l:Library,p:Input,signal:AbortSignal)=>l.verify(p.evidence,signal),
   linkCopy: (l:Library,p:Input)=>l.linkCopy(p.evidence,p.asset),
   items: (l:Library,p:Input)=>l.items(p.source,p.limit,p.offset),
   detail: (l:Library,p:Input)=>l.detail(p.item),
@@ -29,29 +32,38 @@ const operations = {
   search: (l:Library,p:Input)=>l.search(p.item,p.source,p.provider,p.language,p.category),
   localized: (l:Library,p:Input)=>l.localized(p.item,p.language),
   jobs: (l:Library)=>l.jobs(),
-  worker: (l:Library)=>l.worker(),
+  worker: (l:Library,_p:Input,signal:AbortSignal)=>l.worker(signal),
   retry: (l:Library,p:Input)=>l.retry(p.id),
 }
-type Input = {kind:'work'|'franchise',title:string,work:string|null,franchise:string,works:string[],evidence:string,asset:string,item:string,source:string,revision:number,field:string,value:unknown,candidate:string,
+type Input = Parameters<Library['arrange']>[0] & {kind:'work'|'franchise',title:string,work:string|null,franchise:string,works:string[],evidence:string,asset:string,item:string,source:string,revision:number,field:string,value:unknown,candidate:string,
   provider:'tmdb'|'bangumi',language:string,enable:boolean,category?:'tv'|'movie',limit?:number,offset?:number,id:number}
 const print = (value: unknown) => console.log(JSON.stringify(value, null, 2))
 
 async function main() {
   // Validate before opening SQLite so help and usage errors never create a catalog.
-  if (!command || command === '--help') return console.log(usage+' | '+Object.keys(operations).join(' | ')+' [JSON]')
+  if (!command || command === '--help') {
+    console.log(usage+' | '+Object.keys(operations).join(' | ')+' [JSON]')
+    console.log('This product uses the TMDB API but is not endorsed or certified by TMDB.')
+    return
+  }
   const operation = Object.hasOwn(operations,command) ? operations[command as keyof typeof operations] : undefined
   let input:Input
   if (operation) {
     if (args.length>2) throw Error(usage)
     input = JSON.parse(args[1] ?? '{}')
     if (!input || typeof input!=='object' || Array.isArray(input)) throw Error(usage)
-  } else
-  if (command === 'play') {
+  } else if (command === 'play') {
     const rest = args.slice(1)
-    // play keeps the external mpv default and accepts only its explicit native option.
+    // Require explicit selection for ambiguous cuts, independently of the player.
     if (rest.length === 0 || rest[0].startsWith('--')) throw Error(usage)
     arg = rest[0]
     const options = rest.slice(1)
+    const axis=options.indexOf('--timeline')
+    if (axis>=0) {
+      timeline=options[axis+1]
+      if (!timeline || timeline.startsWith('--')) throw Error(usage)
+      options.splice(axis,2)
+    }
     if (options.length > 0) {
       if (options.length !== 2 || options[0] !== '--engine' || options[1] !== 'native') {
         throw Error(usage)
@@ -69,7 +81,13 @@ async function main() {
   // Separate invocations share a catalog. Tests override the path to isolate their data.
   const library = new Library(process.env.NOPPA_DB || join(homedir(),'.noppa','library.sqlite'))
   try {
-    if (operation) return print(await operation(library,input!))
+    if (operation) {
+      const controller = new AbortController()
+      const cancel = () => controller.abort()
+      if (command==='worker' || command==='verify') process.once('SIGINT',cancel)
+      try { return print(await operation(library,input!,controller.signal)) }
+      finally { process.off('SIGINT',cancel) }
+    }
     switch (command) {
       case 'add': return print(library.add(arg!))
       case 'sources': return print(library.sources())
@@ -79,16 +97,15 @@ async function main() {
       case 'play': {
         // The controller checks the chosen engine before one plan(); Core still
         // decides whether a fact can change durable history.
-        const selected = playEngine === 'native'
-          ? createNativeEngine()
-          : createMpvEngine({ headless: process.env.NOPPA_HEADLESS === '1' })
-        // Observation is inert unless a test explicitly opts in; it never adds
-        // commands or changes which engine or library operation runs.
+        const makeEngine = () => {
+          const selected = playEngine === 'native'
+            ? createNativeEngine()
+            : createMpvEngine({ headless: process.env.NOPPA_HEADLESS === '1' })
+          // Observe the same adapter on every load, including cross-part seeks.
+          return process.env.NOPPA_OBSERVE === '1' ? observeEngine(selected, playEngine) : selected
+        }
         const controller = new PlaybackController({
-          engine: process.env.NOPPA_OBSERVE === '1'
-            ? observeEngine(selected, playEngine)
-            : selected,
-          library,
+          engine: makeEngine(), makeEngine, timeline, library,
         })
         await controller.open(arg!)
         return print(library.history(arg!))

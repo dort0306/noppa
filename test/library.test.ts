@@ -176,10 +176,8 @@ test('M1 catalog survives interrupted DDL and upgrades with stable IDs', async t
   const source = new DatabaseSync(join(root,'..','library.sqlite'))
   source.prepare('VACUUM INTO ?').run(file)
   source.close()
-  const copy = new DatabaseSync(file)
   // Construct a genuine v1 schema even as new catalog versions add tables.
   const { steps } = await import('../packages/core/schema.ts')
-  copy.close()
   const legacy = new DatabaseSync(file+'.v1')
   legacy.exec(steps[0]+'PRAGMA user_version=1')
   legacy.prepare('ATTACH ? AS current').run(file)

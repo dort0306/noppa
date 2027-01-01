@@ -424,7 +424,7 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
       }
       try {
         await sendCommand('open', {
-          session, loadId, path: request.path, resumeMs: request.resumeMs,
+          session, loadId, path: request.path, resumeMs: request.resumeMs, endMs:request.endMs,
         })
       } catch (error) {
         throw error

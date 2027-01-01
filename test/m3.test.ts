@@ -1,8 +1,11 @@
+import { DatabaseSync } from 'node:sqlite'
+import { execFileSync } from 'node:child_process'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { statSync, utimesSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PlaybackController, type EngineEvent, type PlaybackEngine } from '../packages/core/controller.ts'
 import { Library } from '../packages/core/index.ts'
 import { parseFilename } from '../packages/core/recognition.ts'
 
@@ -20,12 +23,128 @@ async function fixture(t:TestContext,names:string[]) {
   return {lib,root,source,file,id}
 }
 
+test('CLI recovers an expired lease and rejects stale manual writes',async t=>{
+  const {file,id,lib}=await fixture(t,['Title S02E03.mkv'])
+  const item=id('Title S02E03.mkv')
+  const cli=(command:string,input={})=>JSON.parse(execFileSync(process.execPath,
+    ['apps/cli/main.ts',command,JSON.stringify(input)],
+    {env:{...process.env,NOPPA_DB:file},encoding:'utf8',stdio:'pipe'}))
+  const db=new DatabaseSync(file)
+  db.exec("UPDATE jobs SET state='running',token='abandoned',due=1 WHERE kind='parse'")
+  db.close()
+  assert.equal(cli('worker').processed,3)
+  assert.equal(cli('detail',{item}).item.season,2)
+  const edit={item,revision:0,field:'title',value:'Override'}
+  assert.equal(cli('edit',edit).revision,1)
+  assert.throws(()=>cli('edit',edit),/Revision conflict/)
+  assert.equal(lib.detail(item).item.title,'Override')
+  assert.equal(cli('items',{limit:1}).length,1)
+})
+
+test('A09 explicit editions and verified copies keep independent anchors',async t=>{
+  const {lib,root,id,source,file}=await fixture(t,['tv.mkv','bd.mkv','copy.mkv'])
+  const item=id('tv.mkv'), bd=id('bd.mkv')
+  const asset=String(lib.detail(bd).bindings[0].asset)
+  writeFileSync(join(root,'copy.mkv'),'bd.mkv')
+  await lib.scan(source)
+  for (const entry of [bd,id('copy.mkv')]) await lib.verify(String(lib.detail(entry).evidence[0].id))
+  lib.linkCopy(String(lib.detail(id('copy.mkv')).evidence[0].id),asset)
+  const tv=String(lib.detail(item).timelines[0].id)
+  const input={item,revision:0,label:'BD',parts:[{asset}],absorb:[{item:bd,revision:0}]}
+  assert.deepEqual(lib.preview(input).conflicts,[])
+  const axis=lib.arrange(input).timeline!
+  assert.throws(()=>lib.arrange(input),/conflict/)
+  assert.throws(()=>lib.plan(item),/ambiguous/)
+  const plan=lib.plan(item,axis)
+  lib.report(plan.session,1,'stopped',60000)
+  rmSync(plan.path)
+  await lib.scan(source)
+  const other=new Library(file)
+  try {
+    assert.equal(other.detail(item).bindings.length,3)
+    assert.equal(other.detail(item).timelines.length,2)
+    assert.equal(other.plan(item,tv).resumeMs,0)
+    assert.equal(other.plan(item,axis).resumeMs,60000)
+    rmSync(other.plan(item,axis).path)
+    await other.scan(source)
+    assert.throws(()=>other.plan(item,axis),/unavailable/)
+  } finally {other.close()}
+})
+
+test('A10 ranges, unknown totals, durable transitions and stale EOF',async t=>{
+  const {lib,id}=await fixture(t,['A.mkv','B.mkv'])
+  const item=id('A.mkv')
+  const asset=String(lib.detail(item).bindings[0].asset)
+  const b=String(lib.detail(id('B.mkv')).bindings[0].asset)
+  const second=lib.arrange({title:'Second',label:'TV',parts:[{asset,startMs:1440000,endMs:2880000}]}).item!
+  const episode=lib.plan(second)
+  assert.equal(episode.resumeMs,1440000)
+  lib.report(episode.session,1,'paused',300000)
+  assert.equal(lib.plan(second).resumeMs,1740000)
+  for (const endMs of [600000,null]) {
+    const split=lib.arrange({title:'Split',label:'TV',parts:[{asset,endMs},{asset:b,startMs:5000}]}).item!
+    const {parts,session}=lib.plan(split)
+    if (endMs) assert.equal(lib.report(session,1,'ended',30000,parts[0].binding),false)
+    assert.ok(lib.report(session,2,'ended',600000,parts[0].binding))
+    assert.equal(lib.history(split)?.watched,0)
+    assert.equal(lib.report(session,3,'ended',600000,parts[0].binding),false)
+    const resumed=lib.plan(split)
+    assert.equal(resumed.resumeMs,5000)
+    lib.report(resumed.session,1,'paused',30000,parts[1].binding)
+    assert.equal(lib.history(split)?.position_ms,endMs?630000:null)
+    assert.equal(lib.plan(split).resumeMs,35000)
+  }
+  assert.throws(()=>lib.arrange({title:'Bad',label:'TV',parts:[{asset,startMs:10,endMs:1}]}),/range/)
+})
+
+test('Controller maps file positions and invalidates previous loads across seeks',async t=>{
+  const {lib,id}=await fixture(t,['joined.mkv'])
+  const asset=String(lib.detail(id('joined.mkv')).bindings[0].asset)
+  const {item}=lib.arrange({title:'Split',label:'TV',parts:[
+    {asset,startMs:1000,endMs:4000},{asset,startMs:5000,endMs:9000}]})
+  const opens:number[]=[]
+  const emit:((kind:EngineEvent['kind'],ms:number)=>void)[]=[]
+  const makeEngine=():PlaybackEngine=>({
+    open(req,send) {
+      opens.push(req.resumeMs)
+      let seq=0
+      emit.push((kind,ms)=>send({session:req.session,seq:++seq,kind,ms}))
+      send({session:req.session,kind:'started',seq:++seq})
+    },
+    seek(){},stop(){},dispose(){}
+  })
+  const controller=new PlaybackController({engine:makeEngine(),makeEngine,library:lib})
+  const done=controller.open(item)
+  const tick=()=>new Promise(resolve=>setImmediate(resolve))
+  await tick()
+  emit[0]('progress',2000)
+  assert.equal(lib.history(item)?.position_ms,1000)
+  emit[0]('ended',4000)
+  assert.equal(lib.history(item)?.position_ms,3000)
+  await tick()
+  emit[0]('ended',4000)
+  emit[1]('paused',5500)
+  assert.equal(lib.history(item)?.position_ms,3500)
+  controller.seek(200)
+  await tick()
+  assert.deepEqual(opens,[1000,5000,1200])
+  emit[2]('progress',1500)
+  emit[2]('stopped',1600)
+  await done
+  assert.equal(lib.history(item)?.watched,0)
+  assert.equal(lib.plan(item).resumeMs,1600)
+})
+
 test('A19 preserved mtime replacement and verified recovery',async t=>{
   const {root,lib,source,id}=await fixture(t,['one.mkv'])
   const file=join(root,'one.mkv')
   const item=id('one.mkv')
   const asset=String(lib.detail(item).bindings[0].asset)
   const evidence=String(lib.detail(item).evidence[0].id)
+  const aborted=new AbortController()
+  aborted.abort()
+  await assert.rejects(lib.verify(evidence,aborted.signal),/abort/i)
+  assert.equal(lib.detail(item).evidence[0].digest,null)
   await lib.verify(evidence)
   lib.report(lib.plan(item).session,1,'paused',60000)
   const time=statSync(file).mtime
@@ -130,6 +249,13 @@ test('A08 grants, cached languages, rate limits and revocation',async t=>{
     return Response.json({data:[hit]})
   }),/expired/)
   assert.equal(lib.review(item).length,4)
+  // A correction made after dispatch invalidates a delayed provider response.
+  lib.authorize(source,'bangumi',true)
+  await assert.rejects(lookup('en-US',async ()=>{
+    lib.edit(item,1,'title','Manual')
+    return Response.json({data:[hit,{...hit,id:10}]})
+  }),/Stale metadata/)
+  assert.equal(lib.localized(item,'zh-CN').title,'Manual')
   const previous=process.env.NOPPA_TMDB_TOKEN
   try {
     process.env.NOPPA_TMDB_TOKEN='fixture'

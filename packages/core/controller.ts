@@ -21,6 +21,7 @@ export type EngineOpenRequest = {
   session: string
   path: string
   resumeMs: number
+  endMs?:number|null
 }
 
 /**
@@ -39,12 +40,14 @@ export interface PlaybackEngine {
 
 /** The subset of Library the controller needs; Library stays the persistence owner. */
 export type PlaybackLibrary = {
-  plan(item: string): Plan
-  report(session: string, seq: number, kind: EventKind, ms: number): boolean | void
+  plan(item: string,timeline?:string): Plan
+  report(session: string, seq: number, kind: EventKind, ms: number,binding?:string,seekBinding?:string): boolean | void
 }
 
 export type PlaybackControllerOptions = {
   engine: PlaybackEngine
+  makeEngine?:()=>PlaybackEngine
+  timeline?:string
   library: PlaybackLibrary
   /** Approximate periodic checkpoint interval while playing; default 1000 ms. */
   progressIntervalMs?: number
@@ -78,6 +81,7 @@ export class PlaybackController {
     this.cancelResolve = resolve
   })
   private coreSeq = 0
+  private loadId=0
   private engineSeq = 0
   private lastValidMs: number | undefined
   private lastCommitAt = 0
@@ -86,7 +90,7 @@ export class PlaybackController {
   private pending: Promise<void> = Promise.resolve()
 
   constructor(options: PlaybackControllerOptions) {
-    this.options = options
+    this.options = {...options}
     this.interval = options.progressIntervalMs ?? 1000
     this.now = options.now ?? Date.now
   }
@@ -128,7 +132,7 @@ export class PlaybackController {
         // Validate the chosen adapter before plan() replaces the item's session ownership.
         await this.checkEngine()
         if (this.disposed || this.closing || this.closed) throw Error('Playback disposed')
-        plan = this.options.library.plan(target)
+        plan = this.options.library.plan(target,this.options.timeline)
       } else {
         plan = target
       }
@@ -159,10 +163,7 @@ export class PlaybackController {
     this.lastCommitAt = this.now() - this.interval
     this.setState('opening')
     try {
-      await this.options.engine.open(
-        { session: plan.session, path: plan.path, resumeMs: plan.resumeMs },
-        event => this.handleEvent(event),
-      )
+      await this.load(plan)
     } catch (error) {
       // Setup failed before any terminal fact. Persist an error state (Core keeps
       // the checkpoint) and release the engine without retrying or switching.
@@ -172,10 +173,62 @@ export class PlaybackController {
     }
   }
 
+  private load(plan:Plan) {
+    const generation=++this.loadId
+    const part=plan.parts?.[plan.index??0]
+    return this.options.engine.open({
+      session:plan.session,path:plan.path,resumeMs:plan.resumeMs,
+      ...(part?.endMs!=null?{endMs:part.endMs}:{})
+    },event=>{ if (generation===this.loadId) this.handleEvent(event) })
+  }
+
+  /** Invalidate old callbacks before awaiting disposal. Core has already saved this anchor. */
+  private async changePart(index:number,offset:number) {
+    const plan=this.plan!
+    const part=plan.parts![index]
+    this.loadId++
+    this.clearTimer()
+    this.setState('opening')
+    this.lastValidMs=undefined
+    this.engineSeq=0
+    plan.index=index
+    plan.path=part.path
+    plan.resumeMs=part.startMs+offset
+    try {
+      const error=await this.releaseEngine()
+      if (error) throw error
+      if (this.closing || this.closed) return
+      if (!part.path || !this.options.makeEngine) throw Error('Next part unavailable')
+      this.options.engine=this.options.makeEngine()
+      this.engineRelease=undefined
+      await this.checkEngine()
+      if (!this.closing && !this.closed) await this.load(plan)
+    } catch(error) {
+      if (!this.closing) this.startClose({write:{kind:'error',ms:plan.resumeMs},error})
+    }
+  }
+
   /** Forward a validated position in milliseconds to the selected engine. */
   seek(ms: number): void {
     if (!Number.isSafeInteger(ms) || ms < 0) throw Error('Invalid position')
     if (this.closing || this.currentState === 'opening' || this.currentState === 'closed') return
+    const plan=this.plan!
+    if (plan.parts) {
+      for (const [i,p] of plan.parts.entries()) {
+        if (p.endMs===null && i<plan.parts.length-1) throw Error('Unknown part duration')
+        const duration=p.endMs===null?Infinity:p.endMs-p.startMs
+        if (ms<duration) {
+          if (i===plan.index) return this.options.engine.seek(p.startMs+ms)
+          const ok=this.options.library.report(plan.session,++this.coreSeq,'progress',ms,
+            plan.parts[plan.index!].binding,p.binding)
+          if (ok===false) throw Error('Stale plan')
+          void this.changePart(i,ms)
+          return
+        }
+        ms-=duration
+      }
+      throw Error('Seek outside timeline')
+    }
     this.options.engine.seek(ms)
   }
 
@@ -304,6 +357,12 @@ export class PlaybackController {
       // back the previous checkpoint, never an initialization zero.
       ms = hasSample ? (this.isPosition(event.ms) ? event.ms : this.lastValidMs!) : plan.resumeMs
     }
+    if (finalKind==='ended' && plan.parts && plan.index!+1<plan.parts.length) {
+      const result=this.write('ended',ms)
+      if (result.accepted) void this.changePart(plan.index!+1,0)
+      else this.startClose({error:result.error??Error('Unexpected part end')})
+      return
+    }
     this.startClose({ write: { kind: finalKind, ms }, error })
   }
 
@@ -340,7 +399,13 @@ export class PlaybackController {
   private write(kind: EventKind, ms: number): { accepted: boolean; error?: unknown } {
     if (!this.plan) return { accepted: false }
     try {
-      const accepted = this.options.library.report(this.plan.session, ++this.coreSeq, kind, ms)
+      const part=this.plan.parts?.[this.plan.index??0]
+      const offset=ms-(part?.startMs??0)
+      if (offset<0 && kind!=='error') return {accepted:false,error:kind==='ended'?Error('Early EOF'):undefined}
+      const accepted = this.options.library.report(this.plan.session, ++this.coreSeq, kind,
+        Math.max(0,offset),part?.binding)
+      if (accepted===false && kind==='ended' && part?.endMs!=null)
+        return {accepted:false,error:Error('Unexpected segment end')}
       this.lastCommitAt = this.now()
       // Core returning false means stale or duplicate: the event is never resent.
       return { accepted: accepted !== false }

@@ -87,6 +87,30 @@ export const steps = [
     INSERT INTO jobs(kind,target,version) SELECT 'probe',id,'ff-1' FROM evidence;
     INSERT INTO jobs(kind,target,version) SELECT 'thumbnail',id,'ff-1' FROM evidence;
   `,
+  `
+    CREATE TABLE timelines(id TEXT PRIMARY KEY,item TEXT REFERENCES items,label TEXT,pending INTEGER DEFAULT 0,
+      UNIQUE(item,label));
+    ALTER TABLE bindings RENAME TO legacy;
+    CREATE TABLE bindings(item TEXT REFERENCES items,asset TEXT REFERENCES assets,part INTEGER DEFAULT 0,
+      start_ms INTEGER DEFAULT 0,end_ms INTEGER,id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+      timeline TEXT REFERENCES timelines,UNIQUE(timeline,part));
+    CREATE TRIGGER default_axis AFTER INSERT ON bindings WHEN new.timeline IS NULL BEGIN
+      INSERT INTO timelines(id,item,label) VALUES(new.id,new.item,'default');
+      UPDATE bindings SET timeline=new.id WHERE id=new.id;
+    END;
+    INSERT INTO timelines(id,item,label,pending)
+      SELECT item,item,'default',count(*)<>1 OR min(start_ms)<>0 OR count(end_ms)>0 FROM legacy GROUP BY item;
+    INSERT INTO bindings(item,asset,part,start_ms,end_ms,timeline)
+      SELECT item,asset,row_number() OVER(PARTITION BY item ORDER BY part,rowid)-1,start_ms,end_ms,item FROM legacy;
+    CREATE TABLE checkpoints(timeline TEXT PRIMARY KEY REFERENCES timelines,binding TEXT REFERENCES bindings,
+      offset_ms INTEGER NOT NULL);
+    INSERT INTO checkpoints SELECT b.timeline,b.id,p.position_ms FROM playback p JOIN bindings b
+      ON b.item=p.item AND p.asset=b.asset JOIN timelines t ON t.id=b.timeline WHERE t.pending=0;
+    ALTER TABLE playback ADD COLUMN timeline TEXT REFERENCES timelines;
+    ALTER TABLE playback ADD COLUMN revision INTEGER;
+    UPDATE playback SET session=NULL;
+    CREATE TABLE legacy_history AS SELECT * FROM playback;
+  `,
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */
@@ -103,7 +127,7 @@ export function atomic<T>(db: DatabaseSync, fn: () => T): T {
 }
 
 function signature(db: DatabaseSync) {
-  return JSON.stringify(db.prepare(`SELECT name,sql FROM sqlite_master
+  return JSON.stringify(db.prepare(`SELECT name,replace(sql,char(13),'') AS sql FROM sqlite_master
     WHERE name NOT LIKE 'sqlite_%' ORDER BY name`).all())
 }
 

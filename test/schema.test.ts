@@ -47,6 +47,29 @@ test('A18 interrupted upgrades preserve offline bindings, history and backups', 
       assert.equal(lib.report('old',1,'ended',999),false)
     } finally { lib.close() }
   }
+  // Interrupt the timeline backfill on a catalog that already has a manual title lock.
+  const locked = new DatabaseSync(path+'.locked')
+  locked.exec(steps.slice(0,6).join('\n')+`
+    PRAGMA user_version=6;
+    INSERT INTO items(id,title,revision) VALUES('i','Chosen',1);
+    INSERT INTO locks VALUES('i','title','"Chosen"');
+    INSERT INTO assets VALUES('a',1,2);
+    INSERT INTO bindings(item,asset) VALUES('i','a');
+    INSERT INTO playback(item,asset,position_ms,session) VALUES('i','a',700,'previous');
+  `)
+  locked.close()
+  const child = spawnSync(process.execPath,['--input-type=module','-e',`
+    import {DatabaseSync} from 'node:sqlite'
+    new DatabaseSync(process.argv[1]).exec('BEGIN IMMEDIATE;'+process.argv[2]+'PRAGMA user_version=7')
+    process.exit(17)
+  `,path+'.locked',steps[6]])
+  assert.equal(child.status,17)
+  const retry = new Library(path+'.locked')
+  try {
+    assert.equal(retry.detail('i').timelines[0].offset_ms,700)
+    assert.equal(retry.detail('i').locks[0].value,'"Chosen"')
+    assert.equal(retry.history('i')?.session,null)
+  } finally { retry.close() }
   for (const version of [0,1,2,999]) {
     const foreign = new DatabaseSync(path+version)
     foreign.exec('CREATE TABLE items(dummy); PRAGMA user_version='+version)

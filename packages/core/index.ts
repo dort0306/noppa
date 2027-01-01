@@ -1,3 +1,4 @@
+import { organize, type Arrangement } from './organize.ts'
 import { verify, linkCopy } from './verify.ts'
 import { worker } from './jobs.ts'
 import { correct } from './recognition.ts'
@@ -68,7 +69,10 @@ export class Library {
     const evidence = this.db.prepare(`SELECT DISTINCT e.*,p.digest,p.verified FROM evidence e LEFT JOIN proofs p ON p.evidence=e.id JOIN bindings b ON b.asset=e.asset
       WHERE b.item=?`).all(id)
     const locks = this.db.prepare('SELECT field,value FROM locks WHERE item=?').all(id)
-    return {item,bindings,history:this.history(id),evidence,locks,candidates:this.review(id)}
+    const timelines=this.db.prepare(`SELECT t.*,c.binding,c.offset_ms FROM timelines t
+      LEFT JOIN checkpoints c ON c.timeline=t.id WHERE t.item=?`).all(id)
+    const legacy=this.db.prepare('SELECT * FROM legacy_history WHERE item=?').get(id)
+    return {item,bindings,timelines,legacy,history:this.history(id),evidence,locks,candidates:this.review(id)}
   }
 
   createGroup(kind:'work'|'franchise',title:string) {
@@ -143,10 +147,12 @@ export class Library {
     return this.status(await scan(this.db, source, options))
   }
 
-  plan(item: string) { return createPlan(this.db,item) }
+  preview(input:Arrangement) { return organize(this.db,input) }
+  arrange(input:Arrangement) { return organize(this.db,input,true) }
+  plan(item:string,timeline?:string) { return createPlan(this.db,item,timeline) }
 
-  report(session: string, seq: number, kind: EventKind, ms: number) {
-    return report(this.db,session,seq,kind,ms)
+  report(session: string, seq: number, kind: EventKind, ms: number,binding?:string,seekBinding?:string) {
+    return report(this.db,session,seq,kind,ms,binding,seekBinding)
   }
 
   history(item: string) {

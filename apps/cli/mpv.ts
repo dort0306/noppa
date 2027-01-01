@@ -182,6 +182,7 @@ export function createMpvEngine(options: MpvEngineOptions = {}): PlaybackEngine 
         '--no-config', '--idle=yes', '--no-terminal',
         channel ? '--script=' + fileURLToPath(new URL('./bridge.lua', import.meta.url)) : '--input-ipc-server=' + endpoint,
         '--start=' + request.resumeMs / 1000,
+        ...(request.endMs!=null?['--end='+request.endMs/1000]:[]),
         ...(options.headless ? ['--vo=null', '--ao=null'] : []),
       ], {
         stdio: ['ignore', 'pipe', 'ignore'],

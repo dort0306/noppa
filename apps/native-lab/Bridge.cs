@@ -401,6 +401,9 @@ sealed class BridgeHost : Form {
                     seekDeadline = clock.ElapsedMilliseconds + SeekTimeoutMs;
                     try {
                         mpv.Command("set", "pause", "yes");
+                        // Limit playback to the selected half-open file range.
+                        if (root.TryGetProperty("endMs", out var endValue) && TryLong(endValue, out var endMs))
+                            mpv.Command("set", "end", (endMs / 1000.0).ToString(System.Globalization.CultureInfo.InvariantCulture));
                         mpv.Command("loadfile", path, "replace");
                         SendAck(requestId, true);
                     } catch {
