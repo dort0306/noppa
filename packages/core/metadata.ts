@@ -26,12 +26,10 @@ type Hit = {id:number,name?:string,name_cn?:string,title?:string,date?:string,re
 
 /** Only send extracted title evidence. No online call is made by scanning or browsing. */
 export async function search(db:DatabaseSync,item:string,source:string,provider:Provider,
-  language:string,category:'tv'|'movie'='tv',request=fetch) {
+  language:string,category:'tv'|'movie'='tv',request=fetch,refresh=false) {
   if (!['zh-CN','ja-JP','en-US'].includes(language) || !['tv','movie'].includes(category)) throw Error('Invalid filters')
   const grant = () => db.prepare('SELECT * FROM grants WHERE source=? AND provider=? AND until_ms<=?')
     .get(source,provider,Date.now())
-  const auth = grant()
-  if (!auth) throw Error('Provider disabled or paused')
   const input = db.prepare(`SELECT c.*,i.revision currentRevision,e.parsed FROM candidates c
     JOIN items i ON i.id=c.item JOIN evidence e ON e.id=c.evidence JOIN locations l USING(source,path,asset)
     JOIN bindings b ON b.asset=e.asset AND b.item=i.id
@@ -41,9 +39,16 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
   const title = String(input.title)
   const year = fields.find(f=>f.kind==='year')?.value
   if (title.length>160 || /[\\/:]/.test(title) || !fields.some(f=>f.kind==='title' && f.value===title)) throw Error('Unsafe title')
+  // Only validated filename evidence participates in cache lookup. Keep the cache local
+  // to a source, and never infer that two items with the same query are the same show.
+  if (typeof refresh!=='boolean') throw Error('Invalid refresh flag')
+  const key=JSON.stringify([source,provider,category,language,title,year])
+  const cached=refresh?undefined:db.prepare('SELECT * FROM search_cache WHERE key=?').get(key)
+  const auth = grant()
+  if (!cached && !auth) throw Error('Provider disabled or paused')
   const bgm = provider==='bangumi'
   const token = process.env.NOPPA_TMDB_TOKEN
-  if (!bgm && !token) throw Error('Missing TMDB credential')
+  if (!cached && !bgm && !token) throw Error('Missing TMDB credential')
   const headers:Record<string,string> = {'User-Agent':'dort0306/noppa/1.0 (https://github.com/dort0306/noppa)',
     'Content-Type':'application/json'}
   if (!bgm) headers.Authorization='Bearer '+token
@@ -70,13 +75,13 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
     throw Error('Metadata unavailable')
   }
   const query = new URLSearchParams({query:title,language})
-  const result = bgm ? await call('https://api.bgm.tv/v0/search/subjects?limit=5',
+  const result = cached ? undefined : bgm ? await call('https://api.bgm.tv/v0/search/subjects?limit=5',
     JSON.stringify({keyword:title,filter:{type:[2]}})) :
     await call('https://api.themoviedb.org/3/search/'+category+'?'+query)
-  const hits:Hit[] = (bgm?result.data:result.results).slice(0,5)
+  const hits:Hit[] = cached ? JSON.parse(String(cached.hits)) : (bgm?result!.data:result!.results).slice(0,5)
   const unique = new Map(hits.filter(h=>Number.isSafeInteger(h.id)&&h.id>0).map(h=>[h.id,h]))
   // Only fetch details for a single result. Even an exact match requires confirmation.
-  if (unique.size===1) {
+  if (!cached && unique.size===1) {
     const id = [...unique.keys()][0]
     const detail = await call(bgm?'https://api.bgm.tv/v0/subjects/'+id :
       'https://api.themoviedb.org/3/'+category+'/'+id+'?language='+language)
@@ -84,9 +89,15 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
     unique.set(id,detail)
   }
   return atomic(db,()=>{
-    if (grant()?.token!==auth.token || !db.prepare(`SELECT 1 FROM items i JOIN bindings b ON i.id=b.item
+    if ((!cached && grant()?.token!==auth!.token) || !db.prepare(`SELECT 1 FROM items i JOIN bindings b ON i.id=b.item
       JOIN evidence e ON e.asset=b.asset JOIN locations l USING(source,path,asset)
       WHERE i.id=? AND i.revision=? AND e.id=?`).get(item,input.currentRevision,input.evidence)) throw Error('Stale metadata')
+    // Save only fields needed to recompute per-item conflicts. Do not cache empty results.
+    if (!cached && unique.size) {
+      const compact=Array.from(unique.values(),({id,name,name_cn,title,date,first_air_date,release_date})=>
+        ({id,name,name_cn,title,date,first_air_date,release_date}))
+      db.prepare('INSERT OR REPLACE INTO search_cache VALUES(?,?,?)').run(key,JSON.stringify(compact),Date.now())
+    }
     const ids:string[]=[]
     for (const hit of unique.values()) {
       const name = bgm && language==='zh-CN' && hit.name_cn || hit.name || hit.title
@@ -97,10 +108,14 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
       if (year && date && !date.startsWith(year)) reasons.push('year conflict')
       if (![hit.name,hit.name_cn,hit.title].includes(title)) reasons.push('title differs')
       if (input.season!=null || input.episode!=null) reasons.push('numbering unverified')
+      const existing=cached && db.prepare(`SELECT id FROM candidates WHERE item=? AND evidence=? AND
+        provider=? AND external=? AND language=? AND title=? AND reason=? ORDER BY rowid DESC`)
+        .get(item,input.evidence,provider,external,language,name,JSON.stringify(reasons))
+      if (existing) { ids.push(String(existing.id)); continue }
       const id = randomUUID()
       db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id,item,input.evidence,provider,
         external,language,name,null,null,JSON.stringify(reasons),input.currentRevision)
-      db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?,?,?,?)').run(provider,external,language,name,Date.now())
+      if (!cached) db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?,?,?,?)').run(provider,external,language,name,Date.now())
       ids.push(id)
     }
     return ids

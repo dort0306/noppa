@@ -230,11 +230,14 @@ test('A08 grants, cached languages, rate limits and revocation',async t=>{
     if (options?.body) assert.equal(JSON.parse(String(options.body)).keyword,'Show')
     return Response.json(options?.body?{data:[hit]}:hit)
   }
-  const lookup = (language:string,fn=request)=>lib.search(item,source,'bangumi',language,'tv',fn)
+  const lookup = (language:string,fn=request)=>lib.search(item,source,'bangumi',language,'tv',fn,true)
   await assert.rejects(lookup('zh-CN'),/disabled/)
   assert.equal(count,0)
   lib.authorize(source,'bangumi',true)
   const [candidate] = await lookup('zh-CN')
+  const before=count
+  assert.deepEqual(await lib.search(item,source,'bangumi','zh-CN','tv',request),[candidate])
+  assert.equal(count,before)
   lib.confirm(item,0,candidate)
   await lookup('ja-JP')
   await lookup('en-US')
@@ -264,8 +267,8 @@ test('A08 grants, cached languages, rate limits and revocation',async t=>{
       Response.json(String(url).includes('search')?{results:[hit]}:hit))
     assert.equal(lib.review(item).find(c=>c.id===tmdb)?.external,'tv:9')
     await assert.rejects(lib.search(item,source,'tmdb','en-US','tv',
-      async ()=>new Response(null,{status:401})),/401/)
-    await assert.rejects(lib.search(item,source,'tmdb','en-US','tv',request),/paused/)
+      async ()=>new Response(null,{status:401}),true),/401/)
+    await assert.rejects(lib.search(item,source,'tmdb','en-US','tv',request,true),/paused/)
   } finally {
     if (previous===undefined) delete process.env.NOPPA_TMDB_TOKEN
     else process.env.NOPPA_TMDB_TOKEN=previous

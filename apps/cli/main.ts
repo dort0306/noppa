@@ -29,14 +29,14 @@ const operations = {
   unlock: (l:Library,p:Input)=>l.unlock(p.item,p.revision,p.field),
   confirm: (l:Library,p:Input)=>l.confirm(p.item,p.revision,p.candidate),
   authorize: (l:Library,p:Input)=>l.authorize(p.source,p.provider,p.enable),
-  search: (l:Library,p:Input)=>l.search(p.item,p.source,p.provider,p.language,p.category),
+  search: (l:Library,p:Input)=>l.search(p.item,p.source,p.provider,p.language,p.category,undefined,p.refresh),
   localized: (l:Library,p:Input)=>l.localized(p.item,p.language),
   jobs: (l:Library)=>l.jobs(),
   worker: (l:Library,_p:Input,signal:AbortSignal)=>l.worker(signal),
   retry: (l:Library,p:Input)=>l.retry(p.id),
 }
 type Input = Parameters<Library['arrange']>[0] & {kind:'work'|'franchise',title:string,work:string|null,franchise:string,works:string[],evidence:string,asset:string,item:string,source:string,revision:number,field:string,value:unknown,candidate:string,
-  provider:'tmdb'|'bangumi',language:string,enable:boolean,category?:'tv'|'movie',limit?:number,offset?:number,id:number}
+  provider:'tmdb'|'bangumi',language:string,enable:boolean,category?:'tv'|'movie',refresh?:boolean,limit?:number,offset?:number,id:number}
 const print = (value: unknown) => console.log(JSON.stringify(value, null, 2))
 
 async function main() {

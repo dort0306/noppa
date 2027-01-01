@@ -121,6 +121,9 @@ export const steps = [
     INSERT INTO jobs(kind,target,version)
       SELECT 'parse',e.id,'noppa-parser@0.1.0-rc.1/cpu' FROM evidence e JOIN locations USING(source,path,asset);
   `,
+  `
+    CREATE TABLE search_cache(key TEXT PRIMARY KEY,hits TEXT NOT NULL,fetched INTEGER NOT NULL);
+  `,
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */

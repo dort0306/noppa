@@ -122,8 +122,8 @@ export class Library {
   confirm(item:string,revision:number,candidate:string) { return this.edit(item,revision,'match',candidate) }
   unlock(item:string,revision:number,field:string) { return correct(this.db,item,revision,field,null,true) }
   authorize(source:string,provider:Provider,enable:boolean) { return authorize(this.db,source,provider,enable) }
-  search(item:string,source:string,provider:Provider,language:string,category?:'tv'|'movie',request?:typeof fetch) {
-    return search(this.db,item,source,provider,language,category,request)
+  search(item:string,source:string,provider:Provider,language:string,category?:'tv'|'movie',request?:typeof fetch,refresh=false) {
+    return search(this.db,item,source,provider,language,category,request,refresh)
   }
   localized(item:string,language:string) { return localized(this.db,item,language) }
   worker(signal?:AbortSignal) { return worker(this.db,signal) }
