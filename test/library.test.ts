@@ -177,13 +177,22 @@ test('M1 catalog survives interrupted DDL and upgrades with stable IDs', async t
   source.prepare('VACUUM INTO ?').run(file)
   source.close()
   const copy = new DatabaseSync(file)
-  copy.exec('DROP TABLE playback; PRAGMA user_version=1')
-  copy.exec('BEGIN IMMEDIATE; CREATE TABLE playback(dummy); PRAGMA user_version=2')
+  // Construct a genuine v1 schema even as new catalog versions add tables.
+  const { steps } = await import('../packages/core/schema.ts')
   copy.close()
-  const recovered = new DatabaseSync(file)
+  const legacy = new DatabaseSync(file+'.v1')
+  legacy.exec(steps[0]+'PRAGMA user_version=1')
+  legacy.prepare('ATTACH ? AS current').run(file)
+  for (const table of ['sources','scans','coverage','items','assets','bindings','folders','locations']) {
+    const names = legacy.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name).join(',')
+    legacy.exec('INSERT INTO '+table+' SELECT '+names+' FROM current.'+table)
+  }
+  legacy.exec('BEGIN IMMEDIATE; CREATE TABLE playback(dummy); PRAGMA user_version=2')
+  legacy.close()
+  const recovered = new DatabaseSync(file+'.v1')
   assert.equal(recovered.prepare('PRAGMA user_version').get()?.user_version,1)
   recovered.close()
-  const upgraded = new Library(file)
+  const upgraded = new Library(file+'.v1')
   try {
     assert.deepEqual(upgraded.list(),rows)
     assert.equal(upgraded.plan(String(rows[0].id)).resumeMs,0)

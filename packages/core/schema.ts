@@ -1,0 +1,87 @@
+import { DatabaseSync } from 'node:sqlite'
+
+// Every prefix is a supported catalog. Compare against the same DDL used
+// for fresh installs so a foreign database with a matching version fails closed.
+export const steps = [
+  `
+      CREATE TABLE sources(id TEXT PRIMARY KEY, root TEXT UNIQUE, state TEXT);
+      CREATE TABLE scans(id TEXT PRIMARY KEY, source TEXT REFERENCES sources,
+        state TEXT, pid INTEGER, started TEXT DEFAULT CURRENT_TIMESTAMP, finished TEXT,
+        directories INTEGER DEFAULT 0, videos INTEGER DEFAULT 0);
+      -- Enforce one active scan per source across CLI processes.
+      CREATE UNIQUE INDEX active ON scans(source) WHERE state='running';
+      -- Coverage distinguishes an empty directory from a failed read.
+      CREATE TABLE coverage(scan TEXT REFERENCES scans, path TEXT, result TEXT);
+      CREATE INDEX by_scan ON coverage(scan);
+      -- Bindings let an episode span files and a file contain several episodes.
+      -- Offsets are milliseconds. A null end leaves the endpoint unspecified.
+      CREATE TABLE items(id TEXT PRIMARY KEY, title TEXT, episode INTEGER, recognition TEXT);
+      CREATE TABLE assets(id TEXT PRIMARY KEY, bytes INTEGER, modified REAL);
+      CREATE TABLE bindings(item TEXT REFERENCES items, asset TEXT REFERENCES assets,
+        part INTEGER DEFAULT 0, start_ms INTEGER DEFAULT 0, end_ms INTEGER,
+        PRIMARY KEY(item,asset,part));
+      -- Track directories even when they contain no videos directly.
+      -- Each location records the last scan ID that observed it in seen.
+      CREATE TABLE folders(source TEXT REFERENCES sources, parent TEXT, path TEXT, PRIMARY KEY(source,parent,path));
+      CREATE TABLE locations(source TEXT REFERENCES sources, path TEXT, parent TEXT,
+        asset TEXT REFERENCES assets, state TEXT, seen TEXT REFERENCES scans,
+        PRIMARY KEY(source,path));
+      CREATE INDEX by_directory ON locations(source,parent);
+  `,
+  `
+      CREATE TABLE playback(item TEXT PRIMARY KEY REFERENCES items,
+        asset TEXT REFERENCES assets, session TEXT UNIQUE, seq INTEGER DEFAULT 0,
+        state TEXT DEFAULT 'opening', position_ms INTEGER DEFAULT 0, watched INTEGER DEFAULT 0);
+  `,
+  `
+    CREATE TABLE works(id TEXT PRIMARY KEY, title TEXT NOT NULL);
+    ALTER TABLE items ADD COLUMN work TEXT REFERENCES works;
+    ALTER TABLE items ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+    UPDATE playback SET session=NULL;
+  `,
+]
+
+/** Keep synchronous writes atomic even when multiple CLI processes compete. */
+export function atomic<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = fn()
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+function signature(db: DatabaseSync) {
+  return JSON.stringify(db.prepare(`SELECT name,sql FROM sqlite_master
+    WHERE name NOT LIKE 'sqlite_%' ORDER BY name`).all())
+}
+
+// Build reference schemas once, without reading or modifying any user rows.
+const signatures = (() => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    return [signature(db), ...steps.map(sql => { db.exec(sql); return signature(db) })]
+  } finally { db.close() }
+})()
+
+export function migrate(db: DatabaseSync) {
+  for (;;) {
+    const done = atomic(db, () => {
+      const version = Number(db.prepare('PRAGMA user_version').get()!.user_version)
+      if (signature(db) !== signatures[version]) throw Error('Unsupported database')
+      if (version === steps.length) return true
+      db.exec(steps[version])
+      if (signature(db) !== signatures[version+1] || db.prepare('PRAGMA foreign_key_check').get()
+          || db.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') {
+        throw Error('Invalid migration')
+      }
+      db.exec('PRAGMA user_version=' + (version+1))
+      return false
+    })
+    if (done) break
+  }
+  if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') db.exec('PRAGMA journal_mode=WAL')
+}

@@ -53,7 +53,7 @@ export async function scan(db: DatabaseSync, source: string, options: Options = 
   const lookup = db.prepare('SELECT asset,bytes,modified FROM locations JOIN assets ON assets.id=asset WHERE source=? AND path=?')
   const save = db.prepare(`INSERT INTO locations VALUES(?,?,?,?,'available',?)
     ON CONFLICT(source,path) DO UPDATE SET asset=excluded.asset,state='available',seen=excluded.seen`)
-  const item = db.prepare('INSERT INTO items VALUES(?,?,?,?)')
+  const item = db.prepare('INSERT INTO items(id,title,episode,recognition) VALUES(?,?,?,?)')
   const asset = db.prepare('INSERT INTO assets VALUES(?,?,?)')
   const bind = db.prepare('INSERT INTO bindings(item,asset) VALUES(?,?)')
   try {

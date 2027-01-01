@@ -1,3 +1,4 @@
+import { migrate } from './schema.ts'
 import { createPlan, report, type EventKind } from './playback.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
@@ -14,56 +15,8 @@ export class Library {
     const db = this.db = new DatabaseSync(file)
     // Allow brief write contention between independent CLI processes.
     db.exec('PRAGMA busy_timeout=5000')
-    // Only initialize an empty database. Unknown schemas need an explicit migration.
-    const version = db.prepare('PRAGMA user_version').get()!.user_version
-    // SQLite user_version is shared by unrelated applications. Check the catalog
-    // tables before applying any migration to a user-supplied file.
-    if (version === 1 || version === 2) {
-      const count = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type='table'
-        AND name IN ('sources','items','assets','bindings','locations','scans','coverage','folders')`).get()!.n
-      if (count !== 8) {
-        db.close()
-        throw Error('Unsupported database')
-      }
-    }
-    if (version === 2) return
-    if (version === 1) { this.initPlayback(); return }
-    if (version !== 0 || db.prepare("SELECT 1 FROM sqlite_master WHERE type='table'").get()) {
-      db.close()
-      throw Error('Unsupported database')
-    }
-    // WAL allows readers to see committed directories during a scan.
-    // Create the schema and set its version in the same transaction.
-    db.exec(`
-      PRAGMA journal_mode=WAL;
-      BEGIN IMMEDIATE;
-      CREATE TABLE sources(id TEXT PRIMARY KEY, root TEXT UNIQUE, state TEXT);
-      CREATE TABLE scans(id TEXT PRIMARY KEY, source TEXT REFERENCES sources,
-        state TEXT, pid INTEGER, started TEXT DEFAULT CURRENT_TIMESTAMP, finished TEXT,
-        directories INTEGER DEFAULT 0, videos INTEGER DEFAULT 0);
-      -- Enforce one active scan per source across CLI processes.
-      CREATE UNIQUE INDEX active ON scans(source) WHERE state='running';
-      -- Coverage distinguishes an empty directory from a failed read.
-      CREATE TABLE coverage(scan TEXT REFERENCES scans, path TEXT, result TEXT);
-      CREATE INDEX by_scan ON coverage(scan);
-      -- Bindings let an episode span files and a file contain several episodes.
-      -- Offsets are milliseconds. A null end leaves the endpoint unspecified.
-      CREATE TABLE items(id TEXT PRIMARY KEY, title TEXT, episode INTEGER, recognition TEXT);
-      CREATE TABLE assets(id TEXT PRIMARY KEY, bytes INTEGER, modified REAL);
-      CREATE TABLE bindings(item TEXT REFERENCES items, asset TEXT REFERENCES assets,
-        part INTEGER DEFAULT 0, start_ms INTEGER DEFAULT 0, end_ms INTEGER,
-        PRIMARY KEY(item,asset,part));
-      -- Track directories even when they contain no videos directly.
-      -- Each location records the last scan ID that observed it in seen.
-      CREATE TABLE folders(source TEXT REFERENCES sources, parent TEXT, path TEXT, PRIMARY KEY(source,parent,path));
-      CREATE TABLE locations(source TEXT REFERENCES sources, path TEXT, parent TEXT,
-        asset TEXT REFERENCES assets, state TEXT, seen TEXT REFERENCES scans,
-        PRIMARY KEY(source,path));
-      CREATE INDEX by_directory ON locations(source,parent);
-      PRAGMA user_version=1;
-      COMMIT;
-    `)
-    this.initPlayback()
+    try { migrate(db) }
+    catch (error) { db.close(); throw error }
   }
 
   /** Reuse the source ID when a path resolves to an existing canonical root. */
@@ -91,6 +44,26 @@ export class Library {
     `).all(source ?? null, source ?? null)
   }
 
+  /** Page logical identities before expanding locations, including offline sources. */
+  items(source?: string, limit = 50, offset = 0) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500 ||
+        !Number.isSafeInteger(offset) || offset < 0) throw Error('Invalid page')
+    return this.db.prepare(`SELECT i.* FROM items i WHERE ? IS NULL OR EXISTS (
+      SELECT 1 FROM bindings b JOIN locations l ON b.asset=l.asset
+      WHERE b.item=i.id AND l.source=?) ORDER BY i.id LIMIT ? OFFSET ?`)
+      .all(source ?? null,source ?? null,limit,offset)
+  }
+
+  detail(id: string) {
+    const item = this.db.prepare('SELECT * FROM items WHERE id=?').get(id)
+    if (!item) throw Error('Unknown item')
+    const bindings = this.db.prepare(`SELECT b.*,l.source,l.path,
+      CASE WHEN s.state='offline' THEN 'offline' ELSE coalesce(l.state,'missing') END availability
+      FROM bindings b LEFT JOIN locations l ON l.asset=b.asset LEFT JOIN sources s ON s.id=l.source
+      WHERE b.item=? ORDER BY b.part,l.source,l.path`).all(id)
+    return {item,bindings,history:this.history(id)}
+  }
+
   /** Default to the latest scan by insertion order, including scans still running. */
   status(id?: string) {
     const row = id ? this.db.prepare('SELECT * FROM scans WHERE id=?').get(id)
@@ -102,22 +75,6 @@ export class Library {
   /** Return the persisted report even for partial, offline, or cancelled scans. */
   async scan(source: string, options?: Parameters<typeof scan>[2]) {
     return this.status(await scan(this.db, source, options))
-  }
-
-  // Additive migration keeps M1 media identities intact.
-  private initPlayback(): void {
-    try {
-      this.db.exec(`BEGIN IMMEDIATE;
-      CREATE TABLE IF NOT EXISTS playback(item TEXT PRIMARY KEY REFERENCES items,
-        asset TEXT REFERENCES assets, session TEXT UNIQUE, seq INTEGER DEFAULT 0,
-        state TEXT DEFAULT 'opening', position_ms INTEGER DEFAULT 0, watched INTEGER DEFAULT 0);
-      PRAGMA user_version=2;
-      COMMIT;`)
-    } catch (error) {
-      // Closing rolls back incomplete DDL and releases the write lock.
-      this.db.close()
-      throw error
-    }
   }
 
   plan(item: string) { return createPlan(this.db,item) }
