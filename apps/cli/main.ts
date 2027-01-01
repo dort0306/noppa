@@ -11,11 +11,35 @@ const command = args[0]
 let arg: string | undefined
 let playEngine: 'mpv' | 'native' = 'mpv'
 const usage = 'Usage: noppa add <folder> | sources | scan <source-id> | status [scan-id] | list [source-id] | play <item-id> [--engine native] | history <item-id>'
+// Structured commands accept one JSON object so shell quoting never changes a title.
+const operations = {
+  items: (l:Library,p:Input)=>l.items(p.source,p.limit,p.offset),
+  detail: (l:Library,p:Input)=>l.detail(p.item),
+  review: (l:Library,p:Input)=>l.review(p.item),
+  edit: (l:Library,p:Input)=>l.edit(p.item,p.revision,p.field,p.value),
+  unlock: (l:Library,p:Input)=>l.unlock(p.item,p.revision,p.field),
+  confirm: (l:Library,p:Input)=>l.confirm(p.item,p.revision,p.candidate),
+  authorize: (l:Library,p:Input)=>l.authorize(p.source,p.provider,p.enable),
+  search: (l:Library,p:Input)=>l.search(p.item,p.source,p.provider,p.language,p.category),
+  localized: (l:Library,p:Input)=>l.localized(p.item,p.language),
+  jobs: (l:Library)=>l.jobs(),
+  worker: (l:Library)=>l.worker(),
+  retry: (l:Library,p:Input)=>l.retry(p.id),
+}
+type Input = {item:string,source:string,revision:number,field:string,value:unknown,candidate:string,
+  provider:'tmdb'|'bangumi',language:string,enable:boolean,category?:'tv'|'movie',limit?:number,offset?:number,id:number}
 const print = (value: unknown) => console.log(JSON.stringify(value, null, 2))
 
 async function main() {
   // Validate before opening SQLite so help and usage errors never create a catalog.
-  if (!command || command === '--help') return console.log(usage)
+  if (!command || command === '--help') return console.log(usage+' | '+Object.keys(operations).join(' | ')+' [JSON]')
+  const operation = Object.hasOwn(operations,command) ? operations[command as keyof typeof operations] : undefined
+  let input:Input
+  if (operation) {
+    if (args.length>2) throw Error(usage)
+    input = JSON.parse(args[1] ?? '{}')
+    if (!input || typeof input!=='object' || Array.isArray(input)) throw Error(usage)
+  } else
   if (command === 'play') {
     const rest = args.slice(1)
     // play keeps the external mpv default and accepts only its explicit native option.
@@ -39,6 +63,7 @@ async function main() {
   // Separate invocations share a catalog. Tests override the path to isolate their data.
   const library = new Library(process.env.NOPPA_DB || join(homedir(),'.noppa','library.sqlite'))
   try {
+    if (operation) return print(await operation(library,input!))
     switch (command) {
       case 'add': return print(library.add(arg!))
       case 'sources': return print(library.sources())

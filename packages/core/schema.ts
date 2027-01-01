@@ -39,6 +39,36 @@ export const steps = [
     ALTER TABLE items ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
     UPDATE playback SET session=NULL;
   `,
+  `
+    ALTER TABLE items ADD COLUMN season INTEGER;
+    ALTER TABLE items ADD COLUMN original TEXT;
+    UPDATE items SET original=json_object('title',title,'episode',episode);
+    CREATE TRIGGER remember_original AFTER INSERT ON items BEGIN
+      UPDATE items SET original=json_object('title',new.title,'episode',new.episode) WHERE id=new.id;
+    END;
+    CREATE TABLE evidence(id TEXT PRIMARY KEY,source TEXT REFERENCES sources,path TEXT,
+      asset TEXT REFERENCES assets,raw TEXT,parsed TEXT,UNIQUE(source,path,asset));
+    CREATE TABLE jobs(id INTEGER PRIMARY KEY,kind TEXT,target TEXT REFERENCES evidence,version TEXT,
+      state TEXT DEFAULT 'pending',attempt INTEGER DEFAULT 0,token TEXT,due INTEGER DEFAULT 0,error TEXT,
+      UNIQUE(kind,target,version));
+    CREATE TRIGGER parse_job AFTER INSERT ON evidence BEGIN
+      INSERT INTO jobs(kind,target,version) VALUES('parse',new.id,'rules-1');
+    END;
+    CREATE TRIGGER observe_insert AFTER INSERT ON locations BEGIN
+      INSERT INTO evidence(id,source,path,asset) VALUES(lower(hex(randomblob(16))),new.source,new.path,new.asset);
+    END;
+    CREATE TRIGGER observe_change AFTER UPDATE OF asset ON locations WHEN new.asset<>old.asset BEGIN
+      INSERT OR IGNORE INTO evidence(id,source,path,asset) VALUES(lower(hex(randomblob(16))),new.source,new.path,new.asset);
+    END;
+    INSERT INTO evidence(id,source,path,asset) SELECT lower(hex(randomblob(16))),source,path,asset FROM locations;
+    CREATE TABLE candidates(id TEXT PRIMARY KEY,item TEXT REFERENCES items,evidence TEXT REFERENCES evidence,
+      provider TEXT,external TEXT,language TEXT,title TEXT,season INTEGER,episode INTEGER,reason TEXT,revision INTEGER);
+    CREATE TABLE locks(item TEXT REFERENCES items,field TEXT,value TEXT,PRIMARY KEY(item,field));
+    CREATE TABLE grants(source TEXT REFERENCES sources,provider TEXT,token TEXT,until_ms INTEGER,
+      PRIMARY KEY(source,provider));
+    CREATE TABLE metadata(provider TEXT,external TEXT,language TEXT,title TEXT,fetched INTEGER,
+      PRIMARY KEY(provider,external,language));
+  `,
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */

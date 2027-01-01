@@ -1,0 +1,108 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
+import { atomic } from './schema.ts'
+
+export type Provider = 'bangumi'|'tmdb'
+export function authorize(db:DatabaseSync,source:string,provider:Provider,enable:boolean) {
+  if (!['bangumi','tmdb'].includes(provider) || typeof enable!=='boolean') throw Error('Invalid grant')
+  // Rotate the grant even on reauthorization to discard all earlier responses.
+  if (enable) db.prepare('INSERT OR REPLACE INTO grants VALUES(?,?,?,0)').run(source,provider,randomUUID())
+  else db.prepare('DELETE FROM grants WHERE source=? AND provider=?').run(source,provider)
+  return {source,provider,enable}
+}
+
+export function localized(db:DatabaseSync,item:string,language:string) {
+  const row = db.prepare(`SELECT i.id,coalesce(json_extract(t.value,'$'),m.title,i.title) title
+    FROM items i LEFT JOIN locks t ON t.item=i.id AND t.field='title'
+    LEFT JOIN locks l ON l.item=i.id AND l.field='match'
+    LEFT JOIN candidates c ON c.id=json_extract(l.value,'$')
+    LEFT JOIN metadata m ON m.provider=c.provider AND m.external=c.external AND m.language=?
+    WHERE i.id=?`).get(language,item)
+  if (!row) throw Error('Unknown item')
+  return row
+}
+
+type Hit = {id:number,name?:string,name_cn?:string,title?:string,date?:string,release_date?:string,first_air_date?:string}
+
+/** Only send extracted title evidence. No online call is made by scanning or browsing. */
+export async function search(db:DatabaseSync,item:string,source:string,provider:Provider,
+  language:string,category:'tv'|'movie'='tv',request=fetch) {
+  if (!['zh-CN','ja-JP','en-US'].includes(language) || !['tv','movie'].includes(category)) throw Error('Invalid filters')
+  const grant = () => db.prepare('SELECT * FROM grants WHERE source=? AND provider=? AND until_ms<=?')
+    .get(source,provider,Date.now())
+  const auth = grant()
+  if (!auth) throw Error('Provider disabled or paused')
+  const input = db.prepare(`SELECT c.*,i.revision currentRevision,e.parsed FROM candidates c
+    JOIN items i ON i.id=c.item JOIN evidence e ON e.id=c.evidence JOIN locations l USING(source,path,asset)
+    JOIN bindings b ON b.asset=e.asset AND b.item=i.id
+    WHERE c.item=? AND e.source=? AND c.provider='local' ORDER BY c.rowid DESC`).get(item,source)
+  if (!input) throw Error('No title evidence')
+  const fields: {kind:string,value:string}[] = JSON.parse(String(input.parsed)).fields
+  const title = String(input.title)
+  const year = fields.find(f=>f.kind==='year')?.value
+  if (title.length>160 || /[\\/:]/.test(title) || !fields.some(f=>f.kind==='title' && f.value===title)) throw Error('Unsafe title')
+  const bgm = provider==='bangumi'
+  const token = process.env.NOPPA_TMDB_TOKEN
+  if (!bgm && !token) throw Error('Missing TMDB credential')
+  const headers:Record<string,string> = {'User-Agent':'dort0306/noppa/1.0 (https://github.com/dort0306/noppa)',
+    'Content-Type':'application/json'}
+  if (!bgm) headers.Authorization='Bearer '+token
+  async function call(url:string,body?:string) {
+    for (let attempt=0;attempt<3;attempt++) {
+      if (grant()?.token!==auth!.token) throw Error('Grant expired')
+      let response
+      try {
+        response = await request(url,{method:body?'POST':'GET',body,headers,redirect:'error',signal:AbortSignal.timeout(5000)})
+      } catch {
+        if (attempt===2) throw Error('Metadata unavailable')
+        await new Promise(resolve=>setTimeout(resolve,250*2**attempt))
+        continue
+      }
+      if ([401,429].includes(response.status)) {
+        const retry = response.headers.get('retry-after') || '60'
+        const until = /^\d+$/.test(retry) ? Date.now()+Number(retry)*1000 : Date.parse(retry)
+        db.prepare('UPDATE grants SET until_ms=? WHERE token=?').run(
+          response.status===401?Number.MAX_SAFE_INTEGER:until || Date.now()+60000,auth!.token)
+      }
+      if (!response.ok) throw Error('Provider status '+response.status)
+      return await response.json() as Hit & {data:Hit[],results:Hit[]}
+    }
+    throw Error('Metadata unavailable')
+  }
+  const query = new URLSearchParams({query:title,language})
+  const result = bgm ? await call('https://api.bgm.tv/v0/search/subjects?limit=5',
+    JSON.stringify({keyword:title,filter:{type:[2]}})) :
+    await call('https://api.themoviedb.org/3/search/'+category+'?'+query)
+  const hits:Hit[] = (bgm?result.data:result.results).slice(0,5)
+  const unique = new Map(hits.filter(h=>Number.isSafeInteger(h.id)&&h.id>0).map(h=>[h.id,h]))
+  // Only fetch details for a single result. Even an exact match requires confirmation.
+  if (unique.size===1) {
+    const id = [...unique.keys()][0]
+    const detail = await call(bgm?'https://api.bgm.tv/v0/subjects/'+id :
+      'https://api.themoviedb.org/3/'+category+'/'+id+'?language='+language)
+    if (detail.id!==id) throw Error('Wrong provider object')
+    unique.set(id,detail)
+  }
+  return atomic(db,()=>{
+    if (grant()?.token!==auth.token || !db.prepare(`SELECT 1 FROM items i JOIN bindings b ON i.id=b.item
+      JOIN evidence e ON e.asset=b.asset JOIN locations l USING(source,path,asset)
+      WHERE i.id=? AND i.revision=? AND e.id=?`).get(item,input.currentRevision,input.evidence)) throw Error('Stale metadata')
+    const ids:string[]=[]
+    for (const hit of unique.values()) {
+      const name = bgm && language==='zh-CN' && hit.name_cn || hit.name || hit.title
+      if (typeof name!=='string' || !name.trim()) continue
+      const external = (bgm?'subject':category)+':'+hit.id
+      const date = hit.date || hit.first_air_date || hit.release_date
+      const reasons = [unique.size>1?'ambiguous':'review']
+      if (year && date && !date.startsWith(year)) reasons.push('year conflict')
+      if (![hit.name,hit.name_cn,hit.title].includes(title)) reasons.push('title differs')
+      if (input.season!=null || input.episode!=null) reasons.push('numbering unverified')
+      const id = randomUUID()
+      db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id,item,input.evidence,provider,
+        external,language,name,null,null,JSON.stringify(reasons),input.currentRevision)
+      db.prepare('INSERT OR REPLACE INTO metadata VALUES(?,?,?,?,?)').run(provider,external,language,name,Date.now())
+      ids.push(id)
+    }
+    return ids
+  })
+}

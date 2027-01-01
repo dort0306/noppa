@@ -1,3 +1,6 @@
+import { worker } from './jobs.ts'
+import { correct } from './recognition.ts'
+import { authorize, search, localized, type Provider } from './metadata.ts'
 import { migrate } from './schema.ts'
 import { createPlan, report, type EventKind } from './playback.ts'
 import { DatabaseSync } from 'node:sqlite'
@@ -36,7 +39,7 @@ export class Library {
   list(source?: string) {
     // Overlay source outages without losing the last known state of each location.
     return this.db.prepare(`
-      SELECT i.*, l.source, l.path, l.asset, a.bytes,
+      SELECT i.id,i.title,i.episode,i.recognition, l.source, l.path, l.asset, a.bytes,
         CASE WHEN s.state='offline' THEN 'offline' ELSE l.state END AS availability
       FROM locations l JOIN sources s ON s.id=l.source JOIN assets a ON a.id=l.asset
       JOIN bindings b ON b.asset=a.id JOIN items i ON i.id=b.item
@@ -61,7 +64,33 @@ export class Library {
       CASE WHEN s.state='offline' THEN 'offline' ELSE coalesce(l.state,'missing') END availability
       FROM bindings b LEFT JOIN locations l ON l.asset=b.asset LEFT JOIN sources s ON s.id=l.source
       WHERE b.item=? ORDER BY b.part,l.source,l.path`).all(id)
-    return {item,bindings,history:this.history(id)}
+    const evidence = this.db.prepare(`SELECT DISTINCT e.* FROM evidence e JOIN bindings b ON b.asset=e.asset
+      WHERE b.item=?`).all(id)
+    const locks = this.db.prepare('SELECT field,value FROM locks WHERE item=?').all(id)
+    return {item,bindings,history:this.history(id),evidence,locks,candidates:this.review(id)}
+  }
+
+  review(item:string) {
+    return this.db.prepare('SELECT * FROM candidates WHERE item=? ORDER BY rowid DESC').all(item)
+  }
+
+  edit(item:string,revision:number,field:string,value:unknown) {
+    return correct(this.db,item,revision,field,value)
+  }
+
+  confirm(item:string,revision:number,candidate:string) { return this.edit(item,revision,'match',candidate) }
+  unlock(item:string,revision:number,field:string) { return correct(this.db,item,revision,field,null,true) }
+  authorize(source:string,provider:Provider,enable:boolean) { return authorize(this.db,source,provider,enable) }
+  search(item:string,source:string,provider:Provider,language:string,category?:'tv'|'movie',request?:typeof fetch) {
+    return search(this.db,item,source,provider,language,category,request)
+  }
+  localized(item:string,language:string) { return localized(this.db,item,language) }
+  worker(signal?:AbortSignal) { return worker(this.db,signal) }
+  jobs() { return this.db.prepare('SELECT id,kind,target,version,state,attempt,error FROM jobs').all() }
+  retry(id:number) {
+    if (!this.db.prepare(`UPDATE jobs SET state='pending',due=0,error=NULL WHERE id=? AND state IN ('failed','done')`)
+      .run(id).changes) throw Error('Job unavailable')
+    return {id}
   }
 
   /** Default to the latest scan by insertion order, including scans still running. */
@@ -89,4 +118,3 @@ export class Library {
 
   close() { this.db.close() }
 }
-
