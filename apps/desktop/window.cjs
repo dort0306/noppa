@@ -19,6 +19,16 @@ app.whenReady().then(async () => {
     win.webContents.on('console-message', (_, level, msg) => {
       const line = typeof level === 'object' ? level.message : msg
       if (/^CHECK [a-z -]+$/.test(line)) console.log(line)
+      if (process.env.NOPPA_TRACK_TEST==='details') {
+        // Chromium's fullscreen request needs a user gesture in a hidden test window.
+        if (line==='test-fullscreen') void win.webContents.executeJavaScript("document.getElementById('full').click()",true)
+        if (process.env.NOPPA_DETAIL_CAPTURE==='1' && ['test-detail','test-dock'].includes(line)) {
+          // Resize forces the hidden compositor to present the latest selected episode.
+          const [width,height]=win.getContentSize()
+          win.setContentSize(width+1,height)
+          setTimeout(()=>void win.webContents.capturePage().then(image=>fs.writeFileSync(join(__dirname,'../../.temp',line+'.png'),image.toPNG())),150)
+        }
+      }
       if (line === 'desktop-pass') app.exit(0)
       if (line === 'desktop-fail') app.exit(1)
     })
@@ -36,6 +46,10 @@ const {serviceRoot,danmu}=require('./service.cjs')
 // regular profile or contact a configured provider.
 function register(win,smoke) {
   const path=join(app.getPath('userData'),'noppa-danmu.bin')
+  // A cover is a disposable UI asset keyed by Work or, for ungrouped media,
+  // by item. Never write alongside the original video or import the source path.
+  const directory=smoke ? fs.mkdtempSync(join(app.getPath('temp'),'noppa-cover-test-'))
+    : join(app.getPath('userData'),'noppa-covers')
   let config={address:'',auto:false}
   let unreadable=false
   if (!smoke && fs.existsSync(path)) {
@@ -46,6 +60,20 @@ function register(win,smoke) {
     if (event.sender!==win.webContents || event.senderFrame!==win.webContents.mainFrame ||
         event.senderFrame.url!==process.env.NOPPA_WINDOW_URL) return null
     try {
+      if (action==='cover' || action==='saveCover') {
+        if (!/^[a-f0-9-]{36}$/.test(data.id)) throw Error()
+        const file=join(directory,data.id+'.jpg')
+        if (action==='cover') {
+          if (!fs.existsSync(file)) return null
+          return 'data:image/jpeg;base64,'+(await fs.promises.readFile(file)).toString('base64')
+        }
+        if (typeof data.url!=='string' || data.url.length>1500000 ||
+            !data.url.startsWith('data:image/jpeg;base64,')) throw Error()
+        fs.mkdirSync(directory,{recursive:true})
+        fs.writeFileSync(file+'.tmp',Buffer.from(data.url.split(',')[1],'base64'))
+        fs.renameSync(file+'.tmp',file)
+        return true
+      }
       if (action==='folder' && !smoke) {
         const selection=await dialog.showOpenDialog(win,{properties:['openDirectory']})
         if (selection.canceled) return false

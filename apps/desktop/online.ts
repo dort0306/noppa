@@ -81,7 +81,7 @@ export function online(media:Media,signal:AbortSignal,apply:(xml:string)=>void) 
     const {title,season,episode}=media
     void invoke<string|null>('auto',{title,season,episode}).then(xml=>{
       if (xml && !epoch) apply(xml)
-    }).catch(()=>{if (!epoch) get('status').textContent='自动弹幕加载失败，可手动搜索或加载本地 XML。'})
+    }).catch(()=>{if (!epoch) get('hint').textContent='自动弹幕加载失败，可手动搜索或加载本地 XML。'})
   }
   return invalidate
 }

@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import { showDetail, refreshDetail } from './detail.ts'
 import { attach, type Tracks } from './controls.ts'
 import { gallery } from './gallery.ts'
 import type { Media } from './online.ts'
@@ -21,7 +22,7 @@ const get = (id:string)=>document.getElementById(id)!
 const button = (id:string)=>get(id) as HTMLButtonElement
 const cut = get('cut') as HTMLSelectElement
 const seek = get('seek') as HTMLInputElement
-const smoke = location.search === '?smoke' || location.search === '?tracks'
+const smoke = ['?smoke','?tracks','?details'].includes(location.search)
 let selected = '', busy = false, paused = false
 let active:Player | undefined
 let load:Load | undefined
@@ -43,6 +44,8 @@ function controls() {
   button('play').disabled = button('native').disabled = !selected || busy
   button('back').disabled=busy
   cut.disabled = busy
+  get('detailScroll').inert=busy
+  button('chooseCover').disabled=busy
   button('pause').disabled = button('stop').disabled = seek.disabled = !active
   button('pause').textContent = paused ? '继续' : '暂停'
 }
@@ -71,11 +74,14 @@ function finish(kind:string) {
       await player?.destroy()
       get('video').replaceChildren()
     }
-    if (smoke && kind==='stopped') console.log('desktop-pass')
+    if (smoke && location.search!=='?details' && kind==='stopped') console.log('desktop-pass')
   })()
   return retiring
 }
 const codecs:Record<number,string> = {27:'h264',173:'hevc',225:'av1',226:'av1',86018:'aac',86028:'flac',86076:'opus',86019:'ac3',86056:'eac3'}
+function clock(ms:number) {
+  return Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')
+}
 async function open(current:Load) {
   load = current
   const PlayerClass = lib.default || lib
@@ -96,7 +102,7 @@ async function open(current:Load) {
   paused = false
   controls()
   detach = attach(player,media)
-  if (location.search==='?tracks') {
+  if (location.search==='?tracks' || location.search==='?details') {
     const {verify}=await import('./verify.ts')
     void verify(player).catch(fail)
   }
@@ -106,12 +112,16 @@ async function open(current:Load) {
     if (!Number.isSafeInteger(ms) || ms < Number(seek.min)) return
     if (current.endMs != null && ms>=current.endMs) return void finish('ended')
     if (!seek.matches(':active')) seek.value = String(ms)
-    get('clock').textContent = Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')
+    get('clock').textContent = clock(ms)+' / '+clock(Number(seek.max))
     void report(current,'progress',ms)
     if (location.search==='?smoke' && ms>current.resumeMs+500) void finish('stopped')
   },200)
 }
 async function play(native:boolean) {
+  get('screen').hidden=native
+  get('hint').textContent='正在加载…'
+  seek.value=seek.min
+  get('clock').textContent='00:00'
   busy = true
   controls()
   get('status').textContent = native ? '备用播放器运行中' : '正在加载…'
@@ -134,7 +144,13 @@ async function play(native:boolean) {
     }
     get('status').textContent = '播放已结束'
   } catch { fail() }
-  finally { busy = false; controls() }
+  finally {
+    if (document.fullscreenElement) await document.exitFullscreen().catch(()=>{})
+    get('screen').hidden=true
+    busy=false
+    controls()
+    await refreshDetail()
+  }
 }
 button('play').onclick = ()=>play(false)
 button('native').onclick = ()=>play(true)
@@ -151,25 +167,19 @@ button('pause').onclick = async()=>{
 }
 button('full').onclick = ()=>document.fullscreenElement ? document.exitFullscreen() : get('screen').requestFullscreen()
 window.onunhandledrejection = fail
-gallery(smoke,async(row,label)=>{
+gallery(smoke,async(row)=>{
   selected=''
   controls()
-  get('title').textContent=label
-  get('empty').textContent=label
-  get('status').textContent='默认 libmedia · 备用 WebView2 + libmpv'
-  seek.value='0'
-  get('clock').textContent='00:00'
-  // Block navigation until the version list belongs to the selected item.
-  button('back').disabled=true
-  cut.replaceChildren()
-  let cuts:{id:string,label:string}[]
-  try { cuts=await api<{id:string,label:string}[]>('cuts?item='+row.id) }
-  catch { fail(); return }
-  finally { button('back').disabled=false }
-  media=row
-  selected=row.id
-  cut.replaceChildren(...cuts.map(c=>new Option(c.label,c.id)))
-  cut.hidden=!cuts.length
-  controls()
-  if (smoke) await play(false)
+  get('status').textContent=''
+  get('detailScroll').scrollTop=0
+  try {
+    await showDetail(row.id,(current,label)=>{
+      media=current
+      selected=current.id
+      get('title').textContent=label
+      controls()
+    })
+    if (location.search==='?details') await (await import('./verify.ts')).verifyDetail()
+    if (smoke) await play(false)
+  } catch { fail() }
 })

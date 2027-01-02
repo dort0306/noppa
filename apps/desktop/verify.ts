@@ -17,11 +17,62 @@ async function check(label:string, condition:()=>boolean) {
   }
   console.log('CHECK '+label)
 }
+export async function verifyDetail() {
+  const click=(selector:string)=>document.querySelector<HTMLElement>(selector)!.click()
+  const image=(selector:string)=>(document.querySelector<HTMLImageElement>(selector)?.naturalWidth || 0)>0
+  await check('thumbnail',()=>image('#poster img') && image('#backdrop img'))
+  click('#seasons button:last-child')
+  await check('season two',()=>get('episodeLabel').textContent?.startsWith('第 2 季')===true && get('episodes').children.length===1)
+  // Import an original in-memory poster through the actual file input.
+  const canvas=document.createElement('canvas')
+  canvas.width=480
+  canvas.height=720
+  const ctx=canvas.getContext('2d')!
+  const sky=ctx.createLinearGradient(0,0,0,720)
+  sky.addColorStop(0,'#101836')
+  sky.addColorStop(.7,'#376795')
+  sky.addColorStop(1,'#ffa06b')
+  ctx.fillStyle=sky
+  ctx.fillRect(0,0,480,720)
+  ctx.fillStyle='#ffdb92'
+  ctx.beginPath()
+  ctx.arc(320,256,95,0,Math.PI*2)
+  ctx.fill()
+  ctx.fillStyle='white'
+  for (let i=1;i<=150;i++) ctx.fillRect(i*71%480,i*i*17%500,2,2)
+  ctx.font='bold 66px sans-serif'
+  ctx.fillText('星海航线',48,575)
+  const blob=await new Promise<Blob>(resolve=>canvas.toBlob(result=>resolve(result!)))
+  const data=new DataTransfer()
+  data.items.add(new File([blob],'cover.png',{type:'image/png'}))
+  const file=get('coverFile') as HTMLInputElement
+  file.files=data.files
+  file.dispatchEvent(new Event('change'))
+  await check('custom poster',()=>image('#poster img[src^="data:"]'))
+  click('#seasons button:first-child')
+  await check('season one',()=>get('episodes').children.length===3)
+  click('#episodes button:nth-child(2)')
+  await check('episode two',()=>get('episodeLabel').textContent?.endsWith('第 2 集')===true && image('#poster img[src^="data:"]') && image('#episodes img'))
+  await new Promise(resolve=>setTimeout(resolve,300))
+  console.log('test-detail')
+  await new Promise(resolve=>setTimeout(resolve,650))
+}
+
 export async function verify(player:Tracks) {
   const subs=get('subs') as HTMLSelectElement
   const audio=get('audio') as HTMLSelectElement
   const canvas=get('comments') as HTMLCanvasElement
   await check('playing',()=>Number(player.currentTime)>400)
+  if (location.search==='?details') {
+    console.log('test-dock')
+    await check('controls hidden',()=>getComputedStyle(get('dock')).opacity==='0')
+    get('screen').dispatchEvent(new PointerEvent('pointermove'))
+    await check('controls visible',()=>getComputedStyle(get('dock')).opacity==='1')
+    console.log('test-fullscreen')
+    await check('fullscreen controls',()=>document.fullscreenElement===get('screen') && get('dock').getBoundingClientRect().bottom<=innerHeight)
+    key('KeyF')
+    await check('exit fullscreen',()=>!document.fullscreenElement)
+  }
   await check('streams',()=>audio.length===2 && subs.length===2)
   const initial=player.getSelectedAudioStreamId()
   key('KeyA')
@@ -69,4 +120,10 @@ Dialogue: 0,0:00:00.10,0:00:19.00,Default,,0,0,0,,ASS test
   key('ArrowUp')
   await check('volume',()=> (get('volume') as HTMLInputElement).value==='85')
   get('stop').click()
+  if (location.search==='?details') {
+    await check('resume card',()=>get('screen').hidden===true && get('play').textContent?.includes('继续播放')===true)
+    get('back').click()
+    await check('gallery cover',()=>document.querySelectorAll('#list .art img[src^="data:"]').length===4)
+    console.log('desktop-pass')
+  }
 }

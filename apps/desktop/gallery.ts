@@ -1,3 +1,4 @@
+import { cover } from './detail.ts'
 import { invoke, settings, type Media } from './online.ts'
 
 const sections=[
@@ -16,7 +17,7 @@ const get=(id:string)=>document.getElementById(id)!
 const button=(id:string)=>get(id) as HTMLButtonElement
 const search=get('search') as HTMLInputElement
 const list=get('list')
-type Row=Media & {id:string,filename:string,continuing:number,position_ms:number,watched:number,thumbnail:string}
+type Row=Media & {id:string,work:string|null,filename:string,continuing:number,position_ms:number,watched:number,thumbnail:string}
 function element(tag:string,text:string,parent:HTMLElement,cls='') {
   const el=document.createElement(tag)
   el.textContent=text
@@ -77,14 +78,7 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
       const label=row.episode==null ? '电影 / 未分集' : (row.season==null?'':'S'+row.season+' · ')+'第 '+row.episode+' 集'
       const entry=element('button','',grid,'tile')
       const art=element('span',Array.from(title)[0],entry,'art')
-      if (row.thumbnail) {
-        const img=new Image()
-        img.loading='lazy'
-        img.alt=''
-        img.onerror=()=>img.remove()
-        img.src=row.thumbnail
-        art.append(img)
-      }
+      void cover(art,row)
       if (row.continuing || row.watched) element('em',row.watched?'已看':'续播 '+Math.floor(row.position_ms/60000)+':'+String(Math.floor(row.position_ms/1000)%60).padStart(2,'0'),art)
       element('b',title,entry)
       element('small',label,entry)
@@ -99,7 +93,7 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
     button('prev').disabled=page===0
     button('next').disabled=items.length<=48
     get('number').textContent=String(page+1)
-    if (smoke) list.querySelector('button')?.click()
+    if (smoke && version===1) list.querySelector('button')?.click()
   }
   function refresh() {
     void render().catch(()=>{

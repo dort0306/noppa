@@ -24,7 +24,7 @@ export function attach(player:Tracks,media:Media) {
   const subs=get('subs') as HTMLSelectElement
   const canvas=get('comments') as HTMLCanvasElement
   const toggle=get('toggle')
-  const status=get('status')
+  const status=get('hint')
   const volume=input('volume')
   let enabled=false, frame=0
   let cues:Cue[]=[]
@@ -160,11 +160,27 @@ export function attach(player:Tracks,media:Media) {
   // Preserve native select navigation. Return focus to the stage after a mouse
   // action so Space never reopens a file picker or repeats a previous stop.
   const screen=get('screen')
+  const dock=get('dock')
+  let idle=0
+  // Keep the controls reachable while paused, using a menu, or navigating by keyboard.
+  function reveal() {
+    screen.classList.remove('quiet')
+    clearTimeout(idle)
+    idle=window.setTimeout(()=>{
+      if (dock.matches(':hover,:focus-within') || document.querySelector('dialog[open]') ||
+          get('pause').textContent==='继续') return
+      screen.classList.add('quiet')
+    },2400)
+  }
+  for (const event of ['pointermove','pointerdown','focusin']) listen('screen',event,reveal)
+  window.addEventListener('keydown',reveal,{signal:controller.signal})
+  listen('pause','click',reveal)
+  reveal()
   screen.tabIndex=-1
   for (const id of ['audio','subs']) listen(id,'change',()=>screen.focus())
   screen.focus()
-  listen('screen','click',()=>screen.focus())
-  listen('screen','dblclick',()=>get('full').click())
+  screen.addEventListener('click',event=>{if (!dock.contains(event.target as Node)) screen.focus()},{signal:controller.signal})
+  screen.addEventListener('dblclick',event=>{if (!dock.contains(event.target as Node)) get('full').click()},{signal:controller.signal})
   document.addEventListener('click',event=>{
     if (event.detail && event.target instanceof HTMLButtonElement) screen.focus()
   },{signal:controller.signal})
@@ -190,6 +206,8 @@ export function attach(player:Tracks,media:Media) {
     }
   },{signal:controller.signal})
   return ()=>{
+    clearTimeout(idle)
+    screen.classList.remove('quiet')
     controller.abort()
     show(false)
     get('tools').hidden=true
