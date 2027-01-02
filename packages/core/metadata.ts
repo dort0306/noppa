@@ -110,10 +110,15 @@ export function checkedTitle(hit:Hit,title:string,parsed:ParsedTitle):string|und
   return names.find(n=>key(n)===key(segment))
 }
 
+/** Share direct-ID lookups with revalidation, scoped to the authorized source. */
+export function detailKey(source:string,provider:Provider,category:string,language:string,id:number) {
+  return JSON.stringify([source,provider,category,language,'#'+id,null,'id'])
+}
+
 /** Search with validated filename evidence or an explicitly submitted title.
  * Scanning and browsing never trigger a provider request. */
 export async function search(db:DatabaseSync,item:string,source:string,provider:Provider,
-  language:string,category:'tv'|'movie'='tv',request=networkFetch,refresh=false,signal?:AbortSignal,review?:Reviewer,manual?:string,onQuery?:(title:string)=>void) {
+  language:string,category:'tv'|'movie'='tv',request=networkFetch,refresh=false,signal?:AbortSignal,review?:Reviewer,manual?:string,onQuery?:(title:string)=>void,eligible?:()=>boolean) {
   if (!['zh-CN','ja-JP','en-US'].includes(language) || !['tv','movie'].includes(category)) throw Error('Invalid filters')
   const grant = () => db.prepare('SELECT * FROM grants WHERE source=? AND provider=? AND until_ms<=?')
     .get(source,provider,Date.now())
@@ -134,7 +139,7 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
   // A pending review cannot be bypassed by a concurrent cache lookup or a second search.
   const checkCurrent=()=>{
     const current=readInput()
-    if (signal?.aborted || generation()!==tokenAtStart || current?.id!==input.id ||
+    if (signal?.aborted || (eligible && !eligible()) || generation()!==tokenAtStart || current?.id!==input.id ||
         current?.currentRevision!==input.currentRevision) throw Error('Stale metadata')
   }
   checkCurrent()
@@ -150,7 +155,7 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
   // Keep search results source-local, never infer shared identity from a query.
   // A numeric title is still a title. Only explicit manual #IDs use the detail endpoint.
   const direct=manual!==undefined && /^#[1-9]\d{0,9}$/.test(title) ? Number(title.slice(1)):null
-  const key=JSON.stringify([source,provider,category,language,title,year,...(direct?['id']:[])])
+  const key=direct?detailKey(source,provider,category,language,direct):JSON.stringify([source,provider,category,language,title,year])
   const cached=refresh?undefined:db.prepare('SELECT * FROM search_cache WHERE key=?').get(key)
   const auth = grant()
   if (!cached && (!auth || auth.token!==originalGrant)) throw Error('Provider disabled or paused')

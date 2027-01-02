@@ -217,8 +217,8 @@ export class Library {
   batch(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void,request?:typeof fetch) {
     return batch(this.db,source,provider,signal,progress,request)
   }
-  recheck(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void) {
-    return recheck(this.db,source,provider,signal,progress)
+  recheck(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void,request?:typeof fetch) {
+    return recheck(this.db,source,provider,signal,progress,undefined,request)
   }
   /** Only operate on the current revision of still-pending rows from one page.
    * A local-only decision applies atomically. Online retries also recheck after I/O. */
@@ -250,7 +250,7 @@ export class Library {
     const cached=new Map([...selection].filter(([id])=>saved.get(id,target.provider)))
     for (const id of cached.keys()) selection.delete(id)
     if (!cached.size) return batch(this.db,target.source,target.provider,signal,()=>{},request,selection)
-    const result=await recheck(this.db,target.source,target.provider,signal,()=>{},cached)
+    const result=await recheck(this.db,target.source,target.provider,signal,()=>{},cached,request)
     if (selection.size && !signal.aborted) {
       const online=await batch(this.db,target.source,target.provider,signal,()=>{},request,selection)
       for (const key of ['total','processed','matched','review','failed','skipped'] as const) result[key]+=online[key]

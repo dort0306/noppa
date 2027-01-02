@@ -6,7 +6,7 @@ import {checkedTitle,search,tmdbToken,type Provider} from './metadata.ts'
 import {worker} from './jobs.ts'
 import {atomic} from './schema.ts'
 
-export type BatchProgress={corrected?:number,total:number,processed:number,matched:number,review:number,skipped:number,failed:number}
+export type BatchProgress={supplemented?:number,corrected?:number,total:number,processed:number,matched:number,review:number,skipped:number,failed:number}
 export function rules(db:DatabaseSync) {
   return db.prepare(`SELECT g.source,g.provider,g.until_ms,
     EXISTS(SELECT 1 FROM auto_scrape a WHERE a.source=g.source AND a.provider=g.provider) automatic
