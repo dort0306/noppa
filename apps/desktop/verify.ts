@@ -10,7 +10,7 @@ function upload(id:string,name:string,text:string) {
   input.dispatchEvent(new Event('change'))
 }
 async function check(label:string, condition:()=>boolean) {
-  const deadline=performance.now()+4000
+  const deadline=performance.now()+(location.search==='?providers'?45000:4000)
   while (!condition()) {
     if (performance.now()>deadline) { console.log('CHECK failed '+label); throw Error('Assertion failed') }
     await new Promise(resolve=>setTimeout(resolve,50))
@@ -126,4 +126,51 @@ Dialogue: 0,0:00:00.10,0:00:19.00,Default,,0,0,0,,ASS test
     await check('gallery cover',()=>document.querySelectorAll('#list .art img[src^="data:"]').length===4)
     console.log('desktop-pass')
   }
+}
+
+// Only submit a fixed public test title from the isolated media fixture.
+export async function verifyProviders(offline:boolean) {
+  const dialog=get('scraper') as HTMLDialogElement
+  const form=get('scrapeForm') as HTMLFieldSetElement
+  const ready=()=>!form.disabled
+  const image=(id:string)=>(get(id).querySelector('img')?.naturalWidth || 0)>0
+  if (!offline) {
+    for (const [provider,external] of [['bangumi','subject:400602'],['tmdb','tv:209867']]) {
+      get('scrape').click()
+      const select=get('provider') as HTMLSelectElement
+      select.value=provider
+      select.dispatchEvent(new Event('input'))
+      const query=get('queryTitle') as HTMLInputElement
+      query.value='葬送のフリーレン'
+      query.dispatchEvent(new Event('input'))
+      ;(get('category') as HTMLSelectElement).value='tv'
+      get('grant').click()
+      await check(provider+' grant',()=>ready() && !get('reload').hasAttribute('disabled'))
+      get('find').click()
+      await check(provider+' candidates',()=>ready())
+      const hit=Array.from(get('candidates').children).find(el=>el.textContent?.includes(external))
+      if (!hit) {console.log('CHECK failed candidate');throw Error('No expected title')}
+      hit.querySelector('button')!.click()
+      await check(provider+' applied',()=>ready() && !dialog.open && image('poster'))
+      get('scrape').click()
+      get('grant').click()
+      await check(provider+' revoked',()=>ready() && get('reload').hasAttribute('disabled'))
+      dialog.close()
+    }
+  }
+  await check('both ratings',()=>get('ratings').children.length===2 && (get('ratings').textContent?.split('★').length===3))
+  await check('cached images',()=>image('poster') && image('backdrop') && get('poster').querySelector('img')!.src!==get('backdrop').querySelector('img')!.src)
+  await check('overview',()=>(get('synopsis').innerText.length>30))
+  const tmdb=get('poster').querySelector('img')!.src
+  get('bangumiRating').click()
+  await check('bangumi overview and cover',()=>get('credit').innerText.includes('Bangumi') && get('synopsis').innerText.length>30 && image('poster') && get('poster').querySelector('img')!.src!==tmdb)
+  get('tmdbRating').click()
+  await check('tmdb overview and cover',()=>get('credit').innerText.includes('TMDB') && image('poster') && get('poster').querySelector('img')!.src===tmdb)
+  if (offline) {
+    console.log('test-profile')
+    await new Promise(resolve=>setTimeout(resolve,750))
+  }
+  get('back').click()
+  await check('library artwork',()=>!!get('list').querySelector('mark') && (get('list').querySelector('img')?.naturalWidth || 0)>0)
+  console.log('desktop-pass')
 }

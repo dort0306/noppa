@@ -19,14 +19,15 @@
 </div><output id="notice"></output>
 </main>
 <main id="player" hidden>
-<header><button id="back">‹　返回媒体库</button><strong>作品详情</strong><button id="chooseCover">更换封面</button><input type="file" id="coverFile" accept="image/png,image/jpeg,image/webp" hidden></header>
+<header><button id="back">‹　返回媒体库</button><strong>作品详情</strong><button id="scrape" disabled>刮削资料</button><button id="chooseCover">更换封面</button><input type="file" id="coverFile" accept="image/png,image/jpeg,image/webp" hidden></header>
 <div id="detailScroll">
 <section id="hero">
 <div id="backdrop"></div><div id="poster" class="art"></div>
 <div id="summary"><small id="episodeLabel"></small><h2 id="workTitle"></h2><p id="meta"></p>
-<div id="files"></div>
+<div id="ratings"></div><div id="files"></div>
 <nav><select id="cut" aria-label="版本"></select><button id="play" disabled>播放</button><button id="native" disabled>备用播放</button></nav></div>
 </section>
+<section id="overview" hidden><h3>作品简介</h3><p id="synopsis"></p><small id="credit"></small></section>
 <nav id="series"><h3 id="groupLabel"></h3><div id="seasons"></div></nav>
 <div id="episodes"></div>
 </div>
@@ -44,5 +45,19 @@
 </nav>
 <footer><button id="pause" disabled>暂停</button><input type="range" id="seek" aria-label="定位" disabled><span id="clock">00:00</span><button id="stop" disabled>停止</button><button id="full">全屏</button></footer>
 <small id="hint"></small></div></section></main>
-<dialog id="picker"><form method="dialog"><button style="float:right">关闭</button></form><h3>在线弹幕</h3><nav><input id="keyword" maxlength="256" placeholder="输入片名"><button id="lookup" class="primary">搜索剧集</button></nav><p id="feedback"></p><div id="results"></div></dialog>
+<dialog id="scraper">
+<form method="dialog"><button id="dismiss" style="float:right">关闭</button></form><h3>刮削作品资料</h3>
+<p id="scope"></p>
+<fieldset id="scrapeForm">
+<nav><select id="librarySource" aria-label="媒体源"></select><select id="provider" aria-label="资料服务"><option value="bangumi">Bangumi</option><option value="tmdb">TMDB</option></select>
+<select id="category" aria-label="类别"><option value="tv">剧集</option><option value="movie">电影</option></select>
+<select id="language" aria-label="语言"><option value="zh-CN">简体中文</option><option value="ja-JP">日本語</option><option value="en-US">English</option></select></nav>
+<p id="permission"></p><button id="grant"></button>
+<nav id="queryRow"><input id="queryTitle" maxlength="160" aria-label="作品名" placeholder="输入要提交的作品名"><button id="find" class="primary">搜索</button><button id="reload">重新联网搜索</button></nav>
+<small>优先读取本地搜索缓存。联网时只发送查询词、类别、语言或所选作品编号。授权会保留至手动撤销。</small>
+<div id="candidates"></div>
+</fieldset>
+<p id="message" role="status"></p>
+<small>资料来自 Bangumi 和 TMDB。This product uses the TMDB API but is not endorsed or certified by TMDB.</small>
+</dialog><dialog id="picker"><form method="dialog"><button style="float:right">关闭</button></form><h3>在线弹幕</h3><nav><input id="keyword" maxlength="256" placeholder="输入片名"><button id="lookup" class="primary">搜索剧集</button></nav><p id="feedback"></p><div id="results"></div></dialog>
 <script src="avplayer.js"></script><script type="module" src="renderer.js"></script></html>

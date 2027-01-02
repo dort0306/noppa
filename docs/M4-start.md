@@ -97,3 +97,30 @@ npm.cmd test
 可选环境变量 NOPPA_DETAIL_CAPTURE=1 让 -Details 将合成画面写到 .temp/test-detail.png 和 .temp/test-dock.png。合成视频是彩条测试源，封面由测试绘制。测试在隔离临时库内给两季四集建立显式关联，运行 worker，检查缩略图、换封面与磁盘回读、切季与选集、全屏显隐、音轨字幕弹幕、停止后续播入口和回库封面。测试封面使用独立临时目录。
 
 隐藏窗口初次验证时透明度过渡未稳定完成，改用直接显隐后复测通过。最终选中第 1 季第 2 集，停止于 8500 毫秒，未标记看完。单文件回归通过，停止于 7433 毫秒。类型检查通过，自动测试 81 项中 66 通过、15 跳过。Windows Electron 实际解码，窗口隐藏静音，使用合成输入和 Chromium 用户手势模拟。没有人工操作系统选图器，未测跨进程封面恢复、多屏 DPI、实体键鼠、声音输出及其他平台。
+
+## M4 在线资料刮削与离线展示
+
+运行 npm.cmd run desktop，在作品详情点“刮削资料”。选择媒体源、Bangumi 或 TMDB、影片类别及语言，核对片名，单独授权该来源和服务。TMDB 使用 Node 启动环境的 NOPPA_TMDB_TOKEN，桌面子进程不会继承该变量。Bangumi 查询动画条目，原文简介可能仍为日语。搜索优先读本地缓存。重新联网搜索忽略缓存，点击候选的应用资料或更新资料才会获取完整资料与配图。
+
+每个已关联作品共享一组展示资料，未关联的条目独立保存。同名候选不共享。每家服务保留最近应用的一个版本，含语言、条目编号、标题、简介、日期、评分与票数。点击评分按钮可临时切换简介与海报。保留用户自定义封面优先级及本地标题，独立横图优先使用 TMDB，缺少横图时回退至本地缩略图或海报。仅应用展示资料，不写匹配锁、不改分集归属或进度。无全库自动联网。
+
+SQLite v11 增加 presentations 与 artwork 表。只从许可的图片主机下载，图片请求不带 TMDB 凭据，不跟随跳转，按 URL 复用本地字节。单张图片上限 8 MiB，详情上限 2 MiB。资料授权撤销后仍可浏览已下载内容，撤权不清除缓存。更新同一条目时如配图失败则保留旧图。图片缓存暂未自动回收。打开旧版目录库前请先备份。
+
+参考 [Bangumi API](https://github.com/bangumi/api/blob/master/open-api/v0.yaml) 和 [TMDB 图片接口](https://developer.themoviedb.org/docs/image-basics)。This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+### Windows 复测
+
+~~~powershell
+npm.cmd run typecheck
+npm.cmd test
+node --test test/artwork.test.ts
+$env:NOPPA_LIVE='bangumi,tmdb'
+$env:NODE_USE_ENV_PROXY='1'
+node --test test/providers-real.test.ts
+.\test\desktop-providers.ps1
+.\test\desktop-tracks.ps1 -Details
+~~~
+
+真实接口测试需在执行环境提供 TMDB 凭据。按需使用已有代理。桌面脚本只使用临时库和公开测试片名，设置 NOPPA_DETAIL_CAPTURE=1 可将缓存重启后的画面写至 .temp/test-profile.png。默认套件 83 项中 68 通过、15 跳过，类型检查通过。模拟中断 v10 到 v11 的迁移、坏图、授权撤销、过期回写和离线缓存。未升级用户的真实目录库。
+
+公开样本《葬送的芙莉莲》实际搜索和详情下载 2/2 通过。Bangumi subject:400602 返回封面、234 字符简介和 8.5 分，没有独立背景。TMDB tv:209867 返回海报、背景、122 字符简介和 8.811 分。一次复测未在短超时内获得 Bangumi 候选，调整单次请求时限至 15 秒后复测通过。Windows 隐藏 Electron 窗口验证授权、选取候选、两家海报及简介切换、评分、横图和媒体库海报。撤销授权、移除测试环境的 TMDB 凭据并重启后再查缓存通过。没有物理断网。双季四集播放回归通过，停止于 8367 毫秒。未实测其他平台、真实电影和大规模图片缓存。

@@ -1,9 +1,10 @@
 import { invoke,type Media } from './online.ts'
+import {metadata,type Metadata} from './scrape.ts'
 
-type Art={id:string,work:string|null,thumbnail:string|null}
+type Art={id:string,work:string|null,thumbnail:string|null,poster?:string|null}
 type Episode=Media & Art & {workTitle:string|null,position_ms:number|null,watched:number}
 type FileInfo={name:string,available:boolean,picture:string,audio:number,subs:number}
-type Details={files:FileInfo[],cuts:{id:string,label:string}[]}
+type Details=Metadata & {files:FileInfo[],cuts:{id:string,label:string}[]}
 type Selected=(episode:Episode,label:string)=>void
 const get=(id:string)=>document.getElementById(id)!
 const button=(id:string)=>get(id) as HTMLButtonElement
@@ -16,14 +17,18 @@ let notify:Selected
 /** Display user artwork first, then the analysis thumbnail, then the text fallback. */
 export async function cover(frame:HTMLElement,row:Art) {
   const key=row.work || row.id
-  frame.dataset.key=key
+  const ticket=crypto.randomUUID()
+  frame.dataset.key=ticket
   const url=await invoke<string|null>('cover',{id:key}).catch(()=>null)
-  if (frame.dataset.key!==key || (!url && !row.thumbnail)) return
+  if (frame.dataset.key!==ticket) return
+  // The renderer only reads locally cached bytes. User covers always win.
+  const choices=[url,row.poster && 'art?id='+row.poster,row.thumbnail].filter(Boolean) as string[]
+  if (!choices.length) return
   const img=new Image()
   img.alt=''
   img.loading='lazy'
-  img.onerror=()=>img.remove()
-  img.src=url || row.thumbnail!
+  img.onerror=()=>{if (choices.length) img.src=choices.shift()!;else img.remove()}
+  img.src=choices.shift()!
   frame.prepend(img)
 }
 
@@ -51,7 +56,7 @@ export async function showDetail(id:string,selected:Selected) {
   const previousCut=current?.id===id ? cut.value : ''
   notify=selected
   current=undefined
-  for (const key of ['play','native','chooseCover']) button(key).disabled=true
+  for (const key of ['play','native','chooseCover','scrape']) button(key).disabled=true
   cut.hidden=true
   get('episodes').replaceChildren()
   get('seasons').replaceChildren()
@@ -74,13 +79,17 @@ export async function showDetail(id:string,selected:Selected) {
     get('files').append(line)
   }
   const poster=get('poster'),backdrop=get('backdrop')
-  poster.textContent=Array.from(title)[0]
   backdrop.replaceChildren()
   const preview=row.thumbnail || (row.work && rows.find(r=>r.thumbnail)?.thumbnail) || null
-  void cover(poster,{...row,thumbnail:preview})
-  if (preview) {
+  metadata(row,details,async()=>{await refreshDetail()},id=>{
+    poster.textContent=Array.from(title)[0]
+    void cover(poster,{...row,poster:id,thumbnail:preview})
+  })
+  const wide=details.profile.backdrop
+  backdrop.dataset.key=''
+  if (wide || preview || details.profile.poster) {
     const image=new Image()
-    image.src=preview
+    image.src=wide?'art?id='+wide:preview || 'art?id='+details.profile.poster
     image.alt=''
     image.onerror=()=>image.remove()
     backdrop.append(image)

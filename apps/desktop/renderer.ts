@@ -22,7 +22,7 @@ const get = (id:string)=>document.getElementById(id)!
 const button = (id:string)=>get(id) as HTMLButtonElement
 const cut = get('cut') as HTMLSelectElement
 const seek = get('seek') as HTMLInputElement
-const smoke = ['?smoke','?tracks','?details'].includes(location.search)
+const smoke = ['?smoke','?tracks','?details','?providers','?offline'].includes(location.search)
 let selected = '', busy = false, paused = false
 let active:Player | undefined
 let load:Load | undefined
@@ -180,6 +180,10 @@ gallery(smoke,async(row)=>{
       controls()
     })
     if (location.search==='?details') await (await import('./verify.ts')).verifyDetail()
+    if (location.search==='?providers' || location.search==='?offline') {
+      await (await import('./verify.ts')).verifyProviders(location.search==='?offline')
+      return
+    }
     if (smoke) await play(false)
   } catch { fail() }
 })

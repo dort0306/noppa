@@ -1,0 +1,121 @@
+type Provider='tmdb'|'bangumi'
+type Profile={id:string,provider:Provider,title:string,external:string,overview:string|null,score:number|null,votes:number|null,released:string,language:string,poster:string|null}
+export type Metadata={
+  profile:{rows:Profile[],poster:string|null,backdrop:string|null}
+  sources:{id:string,name:string,grants:Provider[]}[]
+  revision:number,tmdb:boolean
+}
+type Candidate={id:string,title:string,external:string,reason:string}
+const get=(id:string)=>document.getElementById(id)!
+const button=(id:string)=>get(id) as HTMLButtonElement
+const field=(id:string)=>get(id) as HTMLInputElement
+const dialog=get('scraper') as HTMLDialogElement
+const names={tmdb:'TMDB',bangumi:'Bangumi'}
+
+export function metadata(row:{id:string,title:string,work:string|null,workTitle:string|null,recognition:string,episode:number|null},
+  details:Metadata,refresh:()=>Promise<void>,displayPoster:(poster:string|null)=>void) {
+  const {profile,sources,revision}=details
+  const ratings=get('ratings')
+  ratings.replaceChildren()
+  // Browsing an alternate cached source is transient. It must never change the
+  // chosen display defaults for the rest of the library or trigger a network call.
+  function show(intro:Profile) {
+    get('synopsis').textContent=intro.overview || '暂无简介'
+    get('credit').textContent=[intro.title,intro.released,names[intro.provider],intro.external,intro.language].filter(Boolean).join(' · ')
+    for (const child of Array.from(ratings.children))
+      child.setAttribute('aria-pressed',String(child.id===intro.provider+'Rating'))
+    displayPoster(intro.poster || profile.poster)
+  }
+  for (const p of profile.rows) {
+    const badge=document.createElement('button')
+    badge.id=p.provider+'Rating'
+    badge.textContent=names[p.provider]+(p.score ? '  ★ '+p.score.toFixed(1) : ' · 暂无评分')
+    badge.title='查看 '+p.title+' · '+p.external+(p.votes ? ' · '+p.votes+' 人评分':'')
+    badge.onclick=()=>show(p)
+    ratings.append(badge)
+  }
+  const intro=profile.rows.find(p=>p.overview) || profile.rows[0]
+  get('overview').hidden=!intro
+  if (intro) show(intro)
+  else displayPoster(null)
+  button('scrape').disabled=!sources.length
+  button('scrape').onclick=()=>{
+    const source=get('librarySource') as HTMLSelectElement
+    source.replaceChildren(...sources.map(s=>new Option(s.name+' · '+s.id.slice(0,6),s.id)))
+    const results=get('candidates'),message=get('message')
+    const selected=()=>sources[source.selectedIndex]
+    const provider=()=>field('provider').value as Provider
+    const prior=()=>profile.rows.find(p=>p.provider===provider())
+    const allowed=()=>selected().grants.includes(provider())
+    field('queryTitle').value=row.workTitle || (row.recognition!=='unknown'?row.title:'') || ''
+    field('category').value=row.episode==null?'movie':'tv'
+    get('scope').textContent=(row.work?'应用到已关联作品的所有分集':'仅应用到当前条目')+'，不改变匹配、手工标题或观看进度。'
+    function reset() {
+      results.replaceChildren()
+      const missing=provider()==='tmdb' && !details.tmdb
+      field('category').hidden=provider()==='bangumi'
+      button('grant').textContent=allowed()?'撤销此源授权':'授权此源使用 '+names[provider()]
+      get('permission').textContent=(allowed()?'已授权':'未授权')+(missing?' · 请设置 NOPPA_TMDB_TOKEN 后重启桌面端':'')
+      button('reload').disabled=!allowed() || missing
+      message.textContent=prior()?'当前资料 · '+prior()!.title+' · '+prior()!.external:''
+    }
+    async function run<T>(action:string,extra:object,done:(result:T)=>Promise<void>|void) {
+      const form=get('scrapeForm') as HTMLFieldSetElement
+      if (form.disabled) return
+      form.disabled=button('dismiss').disabled=true
+      dialog.oncancel=e=>e.preventDefault()
+      message.textContent=action==='apply'?'正在下载资料和图片…':'正在处理…'
+      try {
+        const response=await fetch('scrape',{method:'POST',body:JSON.stringify({
+          action,item:row.id,source:selected().id,provider:provider(),revision,...extra
+        })})
+        if (!response.ok) throw Error()
+        await done(await response.json())
+      } catch {
+        message.textContent='请求失败。请检查来源授权、网络和凭据，或重新进入详情后再试。'
+      } finally {
+        form.disabled=button('dismiss').disabled=false
+        dialog.oncancel=null
+      }
+    }
+    button('grant').onclick=()=>{
+      const enable=!allowed()
+      void run('grant',{enable},()=>{
+        const s=selected()
+        s.grants=enable?[...s.grants,provider()]:s.grants.filter(g=>g!==provider())
+        reset()
+      })
+    }
+    function find(force:boolean) {
+      const title=field('queryTitle').value.trim()
+      if (!title) {message.textContent='请先输入作品名。';return}
+      results.replaceChildren()
+      void run('search',{title,category:field('category').value,language:field('language').value,refresh:force},(hits:Candidate[])=>{
+        message.textContent=hits.length?'请核对作品和编号。应用会替换当前服务的旧资料。':'没有找到候选。'
+        for (const hit of hits) {
+          const line=document.createElement('div'),label=document.createElement('span')
+          label.textContent=hit.title
+          const note=document.createElement('small')
+          note.textContent=hit.external+(hit.reason.includes('title differs')?' · 片名不同':'')+(hit.reason.includes('numbering')?' · 季集未核实':'')
+          label.append(note)
+          const apply=document.createElement('button')
+          apply.textContent=prior()?.external===hit.external?'更新资料':'应用资料'
+          apply.disabled=!allowed() || (provider()==='tmdb' && !details.tmdb)
+          apply.onclick=()=>run('apply',{candidate:hit.id,previous:prior()?.id || ''},async({failed}:{failed:string[]})=>{
+            dialog.close()
+            await refresh()
+            get('status').textContent=failed.length?'文字资料已更新，部分图片下载失败。':'已保存 '+names[provider()]+' 资料，可离线查看。'
+          })
+          line.append(label,apply)
+          results.append(line)
+        }
+      })
+    }
+    for (const id of ['librarySource','provider','category','language','queryTitle']) get(id).oninput=reset
+    button('find').onclick=()=>find(false)
+    button('reload').onclick=()=>find(true)
+    field('queryTitle').onkeydown=e=>{if (e.key==='Enter' && !e.isComposing) find(false)}
+    reset()
+    dialog.showModal()
+  }
+}

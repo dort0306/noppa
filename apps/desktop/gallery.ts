@@ -17,7 +17,7 @@ const get=(id:string)=>document.getElementById(id)!
 const button=(id:string)=>get(id) as HTMLButtonElement
 const search=get('search') as HTMLInputElement
 const list=get('list')
-type Row=Media & {id:string,work:string|null,filename:string,continuing:number,position_ms:number,watched:number,thumbnail:string}
+type Row=Media & {id:string,work:string|null,filename:string,continuing:number,position_ms:number,watched:number,thumbnail:string,score:number|null,poster:string|null}
 function element(tag:string,text:string,parent:HTMLElement,cls='') {
   const el=document.createElement(tag)
   el.textContent=text
@@ -79,6 +79,7 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
       const entry=element('button','',grid,'tile')
       const art=element('span',Array.from(title)[0],entry,'art')
       void cover(art,row)
+      if (row.score) element('mark','★ '+row.score.toFixed(1),art)
       if (row.continuing || row.watched) element('em',row.watched?'已看':'续播 '+Math.floor(row.position_ms/60000)+':'+String(Math.floor(row.position_ms/1000)%60).padStart(2,'0'),art)
       element('b',title,entry)
       element('small',label,entry)

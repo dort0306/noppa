@@ -29,10 +29,15 @@ app.whenReady().then(async () => {
           setTimeout(()=>void win.webContents.capturePage().then(image=>fs.writeFileSync(join(__dirname,'../../.temp',line+'.png'),image.toPNG())),150)
         }
       }
+      if (line==='test-profile' && process.env.NOPPA_TRACK_TEST==='offline' && process.env.NOPPA_DETAIL_CAPTURE==='1') {
+        const [width,height]=win.getContentSize()
+        win.setContentSize(width+1,height)
+        setTimeout(()=>void win.webContents.capturePage().then(image=>fs.writeFileSync(join(__dirname,'../../.temp/test-profile.png'),image.toPNG())),200)
+      }
       if (line === 'desktop-pass') app.exit(0)
       if (line === 'desktop-fail') app.exit(1)
     })
-    setTimeout(() => app.exit(2), 30000)
+    setTimeout(() => app.exit(2), process.env.NOPPA_TRACK_TEST==='providers' ? 150000 : 30000)
   }
   await win.loadURL(process.env.NOPPA_WINDOW_URL)
 }).catch(() => app.exit(1))

@@ -104,3 +104,25 @@ dialog::backdrop{background:#000a}
 #screen.quiet{cursor:none}
 .quiet #now,.quiet #dock{opacity:0;pointer-events:none}
 @media(max-width:900px){#poster{width:128px}#hero{padding:20px;gap:18px}#summary h2{font-size:24px}#dock{bottom:10px}}
+
+/* Keep provider credits separate from the local title and the playback controls. */
+#ratings{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+#ratings:empty{display:none}
+#ratings button,.art mark{color:#ffcb85;background:#201b17ed;border-radius:7px;padding:4px 9px;font:600 13px "Segoe UI"}
+#ratings button[aria-pressed=true],#ratings button:hover{border-color:#c08a54}
+.art mark{position:absolute;top:9px;right:9px}
+#overview{padding:22px 24px;border-radius:14px;background:var(--panel);border:1px solid var(--line);margin-top:18px}
+#overview h3{font-size:16px;margin:0}
+#synopsis{line-height:1.85;white-space:pre-line;overflow-wrap:anywhere;color:#dedfe7;max-height:11em;overflow:auto}
+#credit{color:var(--muted)}
+#scraper{width:min(680px,94vw);max-height:92vh}
+#scrapeForm{border:0;padding:0;margin:0;min-width:0}
+#scrapeForm nav{flex-wrap:wrap}
+#scrapeForm button,#scrapeForm select{padding:9px 12px}
+#queryRow{margin:18px 0 8px}
+#queryTitle{flex:1}
+#candidates{margin-top:12px;max-height:32vh;overflow:auto}
+#candidates div{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+#candidates span{flex:1;overflow-wrap:anywhere}
+#candidates small{display:block}
+#message{color:var(--accent)}

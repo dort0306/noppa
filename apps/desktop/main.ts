@@ -17,13 +17,14 @@ const electron = resolve(process.env.NOPPA_ELECTRON || '.temp/electron/electron.
 const smoke = process.env.NOPPA_DESKTOP_SMOKE === '1'
 if (smoke && !process.env.NOPPA_DB) throw Error('Smoke requires an isolated NOPPA_DB')
 if (!existsSync(electron)) throw Error('Set NOPPA_ELECTRON')
-const modules = new Map(['danmaku.ts','controls.ts','gallery.ts','online.ts','detail.ts',...(smoke ? ['verify.ts'] : [])].map(name=>
+const modules = new Map(['danmaku.ts','controls.ts','gallery.ts','online.ts','detail.ts','scrape.ts',...(smoke ? ['verify.ts'] : [])].map(name=>
   [name,stripTypeScriptTypes(readFileSync(join(root,name),'utf8'))]))
 const renderer = stripTypeScriptTypes(readFileSync(join(root,'renderer.ts'),'utf8'))
 const dbPath=resolve(process.env.NOPPA_DB || join(homedir(),'.noppa','library.sqlite'))
 const library = new Library(dbPath)
 const importKey=randomUUID()
 const cancel=new AbortController()
+const pending=new Set<Promise<void>>()
 let scanning:Promise<unknown> | undefined
 const prefix = '/' + randomUUID() + '/'
 let origin = ''
@@ -72,12 +73,45 @@ const server = createServer((req,res) => {
         return
       }
       if (req.headers.origin !== origin) return reject(403)
+      if (key==='scrape') {
+        // Keep queries out of URLs. The renderer can select a provider and candidate,
+        // never a remote URL or a filesystem path.
+        const run=async()=>{
+          let body=''
+          req.setEncoding('utf8')
+          for await (const chunk of req) {
+            body+=chunk
+            if (body.length>4096) return reject(413)
+          }
+          const {action,item,source,provider,language,category,title,refresh,candidate,revision,previous,enable}=JSON.parse(body)
+          if (!library.scrapeOptions(item).some(s=>s.id===source)) return reject(403)
+          if (action==='grant') return json(library.authorize(source,provider,enable))
+          if (action==='search' && typeof title==='string') {
+            const ids=await library.lookup(item,source,provider,language,category,title,refresh,cancel.signal)
+            return json(library.review(item).filter(c=>ids.includes(String(c.id))).map(({id,title,external,reason})=>({id,title,external,reason})))
+          }
+          if (action==='apply') return json(await library.scrape(item,candidate,revision,previous,fetch,cancel.signal))
+          reject(400)
+        }
+        const task=run().catch(()=>reject(400))
+        pending.add(task)
+        void task.finally(()=>pending.delete(task))
+        return
+      }
       if (key === 'play') play(args.get('item')!,args.get('timeline')!,args.get('native') === '1')
       else if (key !== engine?.key || !engine?.fact(args.get('kind')!,args.has('ms') ? Number(args.get('ms')) : undefined)) return reject(409)
       return json(true)
     }
     if (!['GET','HEAD'].includes(req.method!)) return reject(405)
     if (key === 'state') return json({busy:!!controller,failed,load:engine?.describe()})
+    if (key==='art') {
+      const image=library.artwork(args.get('id')!)
+      if (!(image?.bytes instanceof Uint8Array)) return reject(404)
+      res.setHeader('Content-Type',String(image.mime))
+      res.setHeader('X-Content-Type-Options','nosniff')
+      res.end(image.bytes)
+      return
+    }
     if (key==='items') return json(library.browse(args.get('section') || 'home',args.get('q') || '',Number(args.get('offset')))
       .map(({thumbnail,filename,...item})=>({...item,filename:basename(String(filename || '')),thumbnail:thumbnail ? basename(String(thumbnail)) : null})))
     if (key==='sources') return json(library.sources().map(s=>({name:basename(String(s.root)),state:s.state})))
@@ -93,7 +127,8 @@ const server = createServer((req,res) => {
       ...row,thumbnail:thumbnail ? basename(String(thumbnail)) : null
     })))
     if (key==='details') {
-      const {bindings,timelines}=library.detail(args.get('item')!)
+      const id=args.get('item')!
+      const {bindings,timelines,item}=library.detail(id)
       // Expose display metadata only. An asset's duration is not a logical runtime.
       const files=new Map()
       for (const binding of bindings) {
@@ -107,7 +142,9 @@ const server = createServer((req,res) => {
           subs:streams.filter((s:{codec_type:string})=>s.codec_type==='subtitle').length
         })
       }
-      return json({files:[...files.values()],cuts:timelines.map(({id,label})=>({id,label}))})
+      const sources=library.scrapeOptions(id).map(({id,root,grants})=>({id,name:basename(String(root)),grants}))
+      return json({files:[...files.values()],cuts:timelines.map(({id,label})=>({id,label})),
+        revision:item.revision,sources,tmdb:!!process.env.NOPPA_TMDB_TOKEN,profile:library.presentation(id)})
     }
     if (modules.has(key)) { res.setHeader('Content-Type','text/javascript'); return res.end(modules.get(key)) }
     if (key === 'renderer.js') { res.setHeader('Content-Type','text/javascript'); return res.end(renderer) }
@@ -143,15 +180,19 @@ server.listen(0,'127.0.0.1',()=>{
   if (!address || typeof address === 'string') throw Error('No desktop origin')
   origin = 'http://127.0.0.1:' + address.port
   const mode=process.env.NOPPA_TRACK_TEST
-  const url = origin + prefix + 'index.html' + (smoke ? (mode==='details'?'?details':mode==='1'?'?tracks':'?smoke') : '')
+  const page=mode==='1'?'tracks':['details','providers','offline'].includes(mode || '')?mode:'smoke'
+  const url = origin + prefix + 'index.html' + (smoke ? '?'+page : '')
+  const env:NodeJS.ProcessEnv={...process.env,NOPPA_WINDOW_URL:url,NOPPA_IMPORT_KEY:importKey}
+  delete env.NOPPA_TMDB_TOKEN
   const child = spawn(electron,[join(root,'window.cjs')],{
-    env:{...process.env,NOPPA_WINDOW_URL:url,NOPPA_IMPORT_KEY:importKey},stdio:smoke ? ['ignore','inherit','ignore'] : 'ignore'
+    env,stdio:smoke ? ['ignore','inherit','ignore'] : 'ignore'
   })
   child.on('error',()=>{ process.exitCode = 1 })
   child.once('close',async code=>{
     server.close()
     server.closeAllConnections()
     cancel.abort()
+    await Promise.allSettled(pending)
     await scanning
     controller?.stop()
     await controller?.dispose()
