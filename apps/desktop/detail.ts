@@ -66,7 +66,7 @@ export async function showDetail(id:string,selected:Selected) {
   const row=rows.find(item=>item.id===id)
   if (!row) throw Error('Missing item')
   current=row
-  const title=row.workTitle || row.title || '未命名'
+  const title=(details.titleLocked && row.title) || row.workTitle || row.title || '未命名'
   const label=row.episode==null ? (row.workTitle ? episodeName(row):'电影 / 未分集') :
     [row.season==null?'':seasonName(row.season),episodeName(row)].filter(Boolean).join(' · ')
   get('workTitle').textContent=title

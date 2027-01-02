@@ -135,6 +135,11 @@ const server = createServer((req,res) => {
           }
           const {action,item,source,provider,language,category,title,refresh,candidate,revision,previous,enable}=JSON.parse(body)
           if (!library.scrapeOptions(item).some(s=>s.id===source)) return reject(403)
+          if (action==='title') {
+            if (title===null) return json(library.unlock(item,revision,'title'))
+            if (typeof title!=='string' || title.length>160) return reject(400)
+            return json(library.edit(item,revision,'title',title.trim()))
+          }
           if (action==='local') {library.setLocalOnly(item,revision,enable);return json(true)}
           if (action==='grant') {
             batches.stop(source,provider)
@@ -183,7 +188,7 @@ const server = createServer((req,res) => {
     })))
     if (key==='details') {
       const id=args.get('item')!
-      const {bindings,timelines,item}=library.detail(id)
+      const {bindings,timelines,item,locks}=library.detail(id)
       // Expose display metadata only. An asset's duration is not a logical runtime.
       const files=new Map()
       for (const binding of bindings) {
@@ -199,7 +204,7 @@ const server = createServer((req,res) => {
       }
       const sources=library.scrapeOptions(id).map(({id,root,grants})=>({id,name:basename(String(root)),grants}))
       return json({files:[...files.values()],cuts:timelines.map(({id,label})=>({id,label})),
-        members:library.franchiseMembers(id),revision:item.revision,sources,tmdb:library.hasTmdbToken(),profile:library.presentation(id),...library.reviewState(id)})
+        members:library.franchiseMembers(id),titleLocked:locks.some(l=>l.field==='title'),revision:item.revision,sources,tmdb:library.hasTmdbToken(),profile:library.presentation(id),...library.reviewState(id)})
     }
     if (modules.has(key)) { res.setHeader('Content-Type','text/javascript'); return res.end(modules.get(key)) }
     if (key === 'renderer.js') { res.setHeader('Content-Type','text/javascript'); return res.end(renderer) }

@@ -1,6 +1,7 @@
 type Provider='tmdb'|'bangumi'
 type Profile={id:string,provider:Provider,title:string,external:string,overview:string|null,score:number|null,votes:number|null,released:string,language:string,poster:string|null}
 export type Metadata={
+  titleLocked:boolean
   profile:{rows:Profile[],poster:string|null,backdrop:string|null}
   sources:{id:string,name:string,grants:Provider[]}[]
   revision:number,tmdb:boolean,localOnly:boolean,reviews:{provider:Provider,source:string,reason:string,candidates:Candidate[]}[]
@@ -55,7 +56,9 @@ export function metadata(row:{id:string,title:string,work:string|null,workTitle:
     const provider=()=>field('provider').value as Provider
     const prior=()=>profile.rows.find(p=>p.provider===provider())
     const allowed=()=>selected().grants.includes(provider())
-    field('queryTitle').value=row.workTitle || (row.recognition!=='unknown'?row.title:'') || ''
+    field('localTitle').value=row.title || ''
+    button('unlockTitle').hidden=!details.titleLocked
+    field('queryTitle').value=(details.titleLocked && row.title) || row.workTitle || (row.recognition!=='unknown'?row.title:'') || ''
     field('category').value=row.episode==null?'movie':'tv'
     get('scope').textContent=(row.work?'应用到已关联作品的所有分集':'仅应用到当前条目')+'，不改变匹配、手工标题或观看进度。'
     function reset() {
@@ -86,6 +89,16 @@ export function metadata(row:{id:string,title:string,work:string|null,workTitle:
         dialog.oncancel=null
       }
     }
+    function changeTitle(title:string|null) {
+      if (title==='') {message.textContent='标题不能为空。';return}
+      void run('title',{title},async()=>{
+        dialog.close()
+        await refresh()
+        get('status').textContent=title===null?'已恢复识别标题。':'已保存本集标题。'
+      })
+    }
+    button('saveTitle').onclick=()=>changeTitle(field('localTitle').value.trim())
+    button('unlockTitle').onclick=()=>changeTitle(null)
     button('keepLocal').textContent=details.localOnly?'恢复自动匹配资格':'自动匹配跳过此条目'
     button('keepLocal').onclick=()=>run('local',{enable:!details.localOnly},async()=>{
       dialog.close()

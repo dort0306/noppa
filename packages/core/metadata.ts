@@ -115,7 +115,9 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
   if (!title || title.length>160 || /[\\/\0]/.test(title) || (manual===undefined && (title.includes(':') ||
       (!decision?.title && !fields.some(f=>f.kind==='title' && f.value===title))))) throw Error('Unsafe title')
   // Keep search results source-local, never infer shared identity from a query.
-  const key=JSON.stringify([source,provider,category,language,title,year])
+  // A numeric title is still a title. Only explicit manual #IDs use the detail endpoint.
+  const direct=manual!==undefined && /^#[1-9]\d{0,9}$/.test(title) ? Number(title.slice(1)):null
+  const key=JSON.stringify([source,provider,category,language,title,year,...(direct?['id']:[])])
   const cached=refresh?undefined:db.prepare('SELECT * FROM search_cache WHERE key=?').get(key)
   const auth = grant()
   if (!cached && (!auth || auth.token!==originalGrant)) throw Error('Provider disabled or paused')
@@ -147,10 +149,12 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
     return await response.json() as Hit & {data:Hit[],results:Hit[]}
   }
   const query = new URLSearchParams({query:title,language})
-  const result = cached ? undefined : bgm ? await call('https://api.bgm.tv/v0/search/subjects?limit=5',
+  const result = cached ? undefined : direct ? await call(bgm?'https://api.bgm.tv/v0/subjects/'+direct :
+    'https://api.themoviedb.org/3/'+category+'/'+direct+'?language='+language) : bgm ? await call('https://api.bgm.tv/v0/search/subjects?limit=5',
     JSON.stringify({keyword:title,filter:{type:[2]}})) :
     await call('https://api.themoviedb.org/3/search/'+category+'?'+query)
-  const hits:Hit[] = cached ? JSON.parse(String(cached.hits)) : (bgm?result!.data:result!.results).slice(0,5)
+  if (!cached && direct && result?.id!==direct) throw Error('Wrong provider object')
+  const hits:Hit[] = cached ? JSON.parse(String(cached.hits)) : direct ? [result!] : (bgm?result!.data:result!.results).slice(0,5)
   const unique = new Map(hits.filter(h=>Number.isSafeInteger(h.id)&&h.id>0).map(h=>[h.id,h]))
   // Manual lookup defers the detail request until the user applies a candidate.
   if (manual===undefined && !cached && unique.size===1) {
