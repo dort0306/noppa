@@ -59,7 +59,7 @@ export class Library {
   browse(section:string, query:string, offset:number) {
     if (!Number.isSafeInteger(offset) || offset<0) throw Error('Invalid offset')
     return this.db.prepare(`WITH gallery AS (
-      SELECT i.id,i.title,i.episode,i.season,i.recognition,i.rowid AS added,p.position_ms,p.watched,
+      SELECT i.id,i.title,i.episode,i.season,i.recognition,i.work,i.rowid AS added,p.position_ms,p.watched,
         coalesce(p.position_ms>0 AND p.watched=0,0) AS continuing,
         (SELECT gallery_filename(e.path) FROM bindings b JOIN evidence e ON e.asset=b.asset WHERE b.item=i.id LIMIT 1) AS filename,
         (SELECT a.thumbnail FROM bindings b JOIN analysis a ON a.asset=b.asset
@@ -71,6 +71,25 @@ export class Library {
       AND ($query='' OR instr(lower(coalesce(title,'')||' '||coalesce(filename,'')),lower($query))>0)
       ORDER BY CASE WHEN $section='home' THEN continuing END DESC,added DESC LIMIT 49 OFFSET $offset`)
       .all({$section:section,$query:query,$offset:offset})
+  }
+
+  /** Explicit work membership wins. Unassigned, numbered items with an exact
+   * title and common source are navigation suggestions only, never bindings. */
+  episodes(id:string) {
+    return this.db.prepare(`SELECT i.id,i.work,w.title AS workTitle,i.title,i.episode,i.season,i.recognition,
+      p.position_ms,p.watched,
+      (SELECT a.thumbnail FROM bindings b JOIN analysis a ON a.asset=b.asset
+        WHERE b.item=i.id AND a.thumbnail IS NOT NULL ORDER BY b.part LIMIT 1) AS thumbnail
+      FROM items anchor JOIN items i LEFT JOIN works w ON w.id=i.work
+      LEFT JOIN playback p ON p.item=i.id
+      WHERE anchor.id=? AND anchor.archived=0 AND i.archived=0 AND (
+        i.id=anchor.id OR i.work=anchor.work OR
+        (anchor.work IS NULL AND i.work IS NULL AND i.episode IS NOT NULL AND anchor.episode IS NOT NULL
+          AND i.title=anchor.title AND trim(i.title)<>'' AND EXISTS (
+            SELECT 1 FROM bindings b JOIN locations l ON l.asset=b.asset
+            JOIN locations other ON other.source=l.source JOIN bindings sibling ON sibling.asset=other.asset
+            WHERE b.item=anchor.id AND sibling.item=i.id)))
+      ORDER BY i.season IS NULL,i.season,i.episode IS NULL,i.episode,i.title,i.id`).all(id)
   }
 
   /** Page logical identities before expanding locations, including offline sources. */

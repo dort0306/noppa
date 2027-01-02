@@ -24,3 +24,27 @@ test('gallery filters before pagination and uses persisted resume state',async t
   assert.equal(library.browse('continue','',0)[0]?.id,id)
   assert.equal(library.browse('home','',0)[0]?.id,id)
 })
+
+test('episode suggestions stay source-local and cannot override explicit work identity',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'noppa-episodes-'))
+  const library=new Library(join(root,'test.sqlite'))
+  t.after(()=>{ library.close(); rmSync(root,{recursive:true,force:true}) })
+  for (const folder of ['a','b']) {
+    const dir=join(root,folder)
+    mkdirSync(dir)
+    for (const ep of folder==='a'?['02','01']:['03']) writeFileSync(join(dir,'Sample S01E'+ep+'.mkv'),'video')
+    await library.scan(String(library.add(dir).id))
+  }
+  const ids=library.items().sort((a,b)=>Number(a.episode)-Number(b.episode)).map(row=>String(row.id))
+  const [first,second,third]=ids
+  assert.deepEqual(library.episodes(first).map(row=>row.id),[first,second])
+  assert.equal(library.detail(first).item.work,null)
+  const work=library.createGroup('work','Series')
+  library.edit(first,0,'season',2)
+  library.edit(third,0,'season',1)
+  library.assign(first,1,work.id)
+  library.assign(third,1,work.id)
+  assert.deepEqual(library.episodes(first).map(row=>row.id),[third,first])
+  assert.deepEqual(library.episodes(second).map(row=>row.id),[second])
+  for (const id of ids) assert.equal(library.history(id),null)
+})
