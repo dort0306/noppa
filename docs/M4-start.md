@@ -176,3 +176,13 @@ npm.cmd test
 在子进程中清除 NODE_USE_ENV_PROXY、HTTP_PROXY、HTTPS_PROXY、ALL_PROXY、NO_PROXY 后复测 providers-real、desktop-token、desktop-batch、desktop-providers、desktop-tracks -Details。Windows 对两家 API 和两个图片主机均返回代理。真实 TMDB 令牌校验、批量刮削、图片下载、双源展示、重启缓存和本地播放通过。Bangumi 一次桌面搜索超过原时限，单次请求另测 17.583 秒返回 HTTP 200。Windows 的 Bangumi 搜索改为单次 30 秒、最多两次后复测通过。
 
 另在子进程配置不可用的环境代理，回环弹幕与本地 HTTP 代理模拟等 7 项测试通过。自动化 91 项中 76 通过、15 跳过、0 失败，类型检查通过。未在真实局域网设备、PAC、企业认证代理、Linux 或 macOS 上实测。
+
+## 系列导航与待确认处理
+
+剧集页按已有 Franchise 成员顺序提供作品切换，每部作品独立选季和分集。未指定作品时优先使用资料源编号。同源同名只有一个明确编号时可一起浏览，冲突时不猜归属。展示分组不写入作品绑定或观看记录。
+
+重新扫描原媒体源可以修复旧解析结果中被截断的数字前缀。详情页打开“刮削资料”或“核对候选”可保存本集标题并锁定，或恢复识别标题。手动查询支持片名与 #编号，例如在 TMDB 电影类别输入 #27205。资料应用与标题更正相互独立。
+
+“待确认”中可勾选或全选当前页，选择授权的媒体源和资料源后重试，或批量仅保留本地信息。后者可逐条在详情中恢复。请求临时失败最多尝试三次，Windows 的 Bangumi 搜索最多两次。桌面批量任务收到 429 时按 Retry-After 最多恢复两次，退出后不保留重试计时器。401 等待更新授权。
+
+Windows 验证使用 npm.cmd run typecheck、npm.cmd test、./test/desktop-batch.ps1 和 ./test/desktop-tracks.ps1 -Details。自动化 96 项中通过 81、跳过 15、失败 0。模拟旧解析证据、过期选择、503、429 与取消通过。临时媒体库的 Electron 测试覆盖真实 TMDB 查询与应用、系列切换、保存和解锁标题、批量保留本地信息、所选重试及播放回归。未改动用户媒体库，未实测 Bangumi 按编号查询。

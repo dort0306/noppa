@@ -216,6 +216,32 @@ export class Library {
   batch(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void,request?:typeof fetch) {
     return batch(this.db,source,provider,signal,progress,request)
   }
+  /** Only operate on the current revision of still-pending rows from one page.
+   * A local-only decision applies atomically. Online retries also recheck after I/O. */
+  async processReview(rows:{id:string,revision:number}[],signal:AbortSignal,
+    target?:{source:string,provider:Provider},request?:typeof fetch) {
+    if (!Array.isArray(rows) || !rows.length || rows.length>48) throw Error('Invalid selection')
+    const selection=new Map(rows.map(r=>[r.id,r.revision]))
+    if (selection.size!==rows.length) throw Error('Duplicate selection')
+    atomic(this.db,()=>{
+      const pending=this.db.prepare(`SELECT 1 FROM items i WHERE i.id=? AND i.revision=? AND i.archived=0
+        AND NOT EXISTS(SELECT 1 FROM locks WHERE item=i.id)
+        AND NOT EXISTS(SELECT 1 FROM local_only WHERE item=i.id)
+        AND (NOT EXISTS(SELECT 1 FROM presentations WHERE owner=coalesce(i.work,i.id))
+          OR EXISTS(SELECT 1 FROM match_reviews r WHERE r.item=i.id AND r.revision=i.revision
+            AND NOT EXISTS(SELECT 1 FROM presentations WHERE owner=coalesce(i.work,i.id) AND provider=r.provider)))`)
+      for (const {id,revision} of rows) {
+        if (!pending.get(id,revision)) throw Error('Stale review')
+        if (!target) {
+          this.db.prepare('INSERT INTO local_only VALUES(?)').run(id)
+          this.db.prepare('UPDATE items SET revision=revision+1 WHERE id=?').run(id)
+        }
+      }
+    })
+    if (!target) return {processed:rows.length}
+    return batch(this.db,target.source,target.provider,signal,()=>{},request,selection)
+  }
+
   reviewState(item:string) {return reviewState(this.db,item)}
   setLocalOnly(item:string,revision:number,enabled:boolean) { setLocalOnly(this.db,item,revision,enabled) }
   installInference(archive:string,signal:AbortSignal) { return installInference(archive,signal) }

@@ -43,7 +43,7 @@ export function setLocalOnly(db:DatabaseSync,item:string,revision:number,enabled
 /** One serial source/provider pass. A committed presentation is the restart checkpoint.
  * Never change bindings, manual corrections, episode numbering or watch history. */
 export async function batch(db:DatabaseSync,source:string,provider:Provider,signal:AbortSignal,
-  progress:(state:BatchProgress)=>void,request=networkFetch) {
+  progress:(state:BatchProgress)=>void,request=networkFetch,selection?:ReadonlyMap<string,number>) {
   const grant=()=>db.prepare('SELECT token FROM grants WHERE source=? AND provider=? AND until_ms<=?').get(source,provider,Date.now())?.token
   const token=grant()
   if (!token || (provider==='tmdb' && !tmdbToken(db))) throw Error('Provider unavailable')
@@ -52,6 +52,7 @@ export async function batch(db:DatabaseSync,source:string,provider:Provider,sign
     JOIN bindings b ON b.item=i.id JOIN locations l ON l.asset=b.asset JOIN sources s ON s.id=l.source
     WHERE l.source=? AND s.state='online' AND l.state='available' AND i.archived=0
     ORDER BY i.title,i.season,i.episode,i.id`).all(source)
+    .filter(row=>!selection || selection.get(String(row.id))===row.revision)
   const state={total:items.length,processed:0,matched:0,review:0,skipped:0,failed:0}
   progress({...state})
   // Adjacent episodes commonly select the same subject. Only retain one response
@@ -93,7 +94,7 @@ export async function batch(db:DatabaseSync,source:string,provider:Provider,sign
           Number(db.prepare('SELECT count(*) n FROM bindings WHERE item=?').get(item)?.n)!==1) {
         hold('季集或文件范围需核对');continue
       }
-      const ids=await search(db,item,source,provider,'zh-CN',row.episode==null?'movie':'tv',fetchDetail,false,signal)
+      const ids=await search(db,item,source,provider,'zh-CN',row.episode==null?'movie':'tv',fetchDetail,!!selection,signal)
       if (!current()) continue
       const candidates=ids.map(id=>db.prepare('SELECT id,reason FROM candidates WHERE item=? AND id=?').get(item,id)!)
       const exact=candidates.filter(c=>!/(title differs|year conflict|year unknown)/.test(String(c.reason)))

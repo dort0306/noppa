@@ -193,11 +193,18 @@ export async function verifyToken() {
   console.log('desktop-pass')
 }
 
-// The live batch fixture has two numbered episodes and one movie without a year.
+// The live fixture has two works and three movies, two of which must stay local.
 export async function verifyBatch() {
   const find=(selector:string)=>document.querySelector<HTMLElement>(selector)
   const nav=(name:string)=>Array.from(get('sections').querySelectorAll('button')).find(b=>b.textContent===name)!.click()
   const tmdb='[data-provider="tmdb"] '
+  nav('待确认')
+  await check('initial queue',()=>document.querySelectorAll('.reviewItem').length===5)
+  for (const cell of Array.from(document.querySelectorAll('.reviewItem'))) {
+    if (cell.textContent?.includes('Local')) cell.querySelector('input')!.click()
+  }
+  find('.reviewActions button:last-of-type')!.click()
+  await check('batch local only',()=>document.querySelectorAll('.reviewItem').length===3)
   nav('设置')
   await check('credential available',()=>get('tokenState').textContent==='使用环境变量')
   get('validateToken').click()
@@ -213,17 +220,35 @@ export async function verifyBatch() {
     throw Error('Unexpected matches')
   }
   find('[data-action="scan"]')!.click()
-  await check('scan skipped existing',()=>!!find(tmdb+'small')?.innerText.includes('跳过 2'))
+  await check('scan skipped existing',()=>!!find(tmdb+'small')?.innerText.includes('跳过 4'))
   nav('剧集')
   await check('one series',()=>document.querySelectorAll('#list .tile').length===1 && !!find('#list .tile small')?.innerText.includes('2 集'))
   find('#list .tile')!.click()
-  await check('two distinct episodes',()=>get('episodes').children.length===2)
+  await check('franchise tabs',()=>get('franchises').innerText.includes('Demo series') && get('episodes').children.length===1)
+  find('#franchises button:last-child')!.click()
+  await check('switch work',()=>get('workTitle').innerText==='Part 2')
+  get('scrape').click()
+  const title=get('localTitle') as HTMLInputElement
+  title.value='16bit的感动 ANOTHER LAYER'
+  get('saveTitle').click()
+  await check('manual title',()=>get('workTitle').innerText.startsWith('16bit'))
+  get('scrape').click()
+  get('unlockTitle').click()
+  await check('unlock title',()=>get('workTitle').innerText==='Part 2')
   get('back').click()
   nav('待确认')
   await check('review queue',()=>!!find('#list .tile small')?.innerText.includes('年份'))
+  find('.reviewActions button')!.click()
+  find('.reviewActions button:nth-of-type(2)')!.click()
+  await check('retry selected',()=>get('notice').textContent?.includes('待确认 1')===true)
   find('#list .tile')!.click()
   await check('review reason',()=>get('scrape').textContent==='核对候选')
   get('scrape').click()
+  const query=get('queryTitle') as HTMLInputElement
+  query.value='#27205'
+  query.dispatchEvent(new Event('input'))
+  get('find').click()
+  await check('manual id lookup',()=>get('candidates').innerText.includes('movie:27205') && !(get('scrapeForm') as HTMLFieldSetElement).disabled)
   const hit=Array.from(get('candidates').children).find(el=>el.textContent?.includes('movie:27205'))
   if (!hit) throw Error('Missing movie')
   hit.querySelector('button')!.click()
@@ -233,7 +258,7 @@ export async function verifyBatch() {
   nav('媒体源')
   await check('manual run available',()=>!!find(tmdb+'[data-action="run"]:enabled'))
   find(tmdb+'[data-action="run"]')!.click()
-  await check('batch skipped all',()=>!!find(tmdb+'small')?.innerText.includes('跳过 3'))
+  await check('batch skipped all',()=>!!find(tmdb+'small')?.innerText.includes('跳过 5'))
   find(tmdb+'[data-action="revoke"]')!.click()
   await check('automatic revoked',()=>!!find(tmdb+'[data-action="grant"]'))
   console.log('desktop-pass')

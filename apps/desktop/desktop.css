@@ -136,6 +136,9 @@ dialog::backdrop{background:#000a}
 #reviewNote{margin-bottom:14px;color:var(--accent);font-size:14px}
 #reviewNote:empty{display:none}
 .rows .tile{grid-template-columns:70px 1fr minmax(130px,32%)}
-#franchises nav,#editRow{flex-wrap:wrap;margin:12px 0;gap:8px}
+#franchises nav,#editRow,.reviewActions{flex-wrap:wrap;margin:12px 0;gap:8px}
 #franchises [aria-pressed=true]{color:var(--accent);border-color:currentColor}
 #localTitle{flex:1;min-width:120px}
+.reviewItem{display:flex;align-items:center;gap:10px}
+.reviewItem input{width:18px;height:18px;flex:none;accent-color:var(--accent)}
+.reviewItem .tile{flex:1;min-width:0}

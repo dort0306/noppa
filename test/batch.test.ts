@@ -160,6 +160,26 @@ test('numeric title prefixes survive inference and rescan repairs old projection
   } finally {db.close()}
 })
 
+test('bulk review checks revisions atomically and retries only selected items on transient errors',async t=>{
+  const {lib,source}=await fixture(t,['First S01E01','Second S01E01'])
+  const rows=lib.browse('review','',0).map(r=>({id:String(r.id),revision:Number(r.revision)}))
+  const signal=new AbortController().signal
+  await assert.rejects(lib.processReview([rows[0],{...rows[1],revision:99}],signal))
+  assert.equal(lib.reviewState(rows[0].id).localOnly,false)
+  lib.authorize(source,'tmdb',true)
+  let calls=0
+  const result=await lib.processReview(rows.slice(0,1),signal,{source,provider:'tmdb'},async()=>{
+    if (++calls===1) return new Response(null,{status:503})
+    return Response.json({results:[]})
+  })
+  assert.equal(result.processed,1)
+  assert.equal(calls,2)
+  assert.equal(lib.browse('review','',0).find(r=>r.id===rows[0].id)?.issue,'未匹配')
+  assert.equal(lib.reviewState(rows[1].id).reviews.length,0)
+  await lib.processReview(rows,signal)
+  assert.equal(lib.browse('review','',0).length,0)
+})
+
 test('retry-after resumes the queue and cancellation prevents a deferred request',async t=>{
   const {scheduler}=await import('../apps/desktop/scheduler.ts')
   const {lib,source}=await fixture(t,['Example S01E01'])

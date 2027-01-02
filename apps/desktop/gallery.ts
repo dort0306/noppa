@@ -68,7 +68,59 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
     const items=await data<Row[]>('items?'+new URLSearchParams({section,q:query,offset:String(page*48)}))
     if (version!==generation) return
     if (!items.length) panel(query?'没有匹配的条目':'这里还没有内容',query?'请尝试其他关键词。':'可添加媒体源，或切换到其他分类。')
-    if (section==='review') element('p','点击条目核对候选，可应用资料或保留本地信息。',list)
+    const boxes=new Map<Row,HTMLInputElement>()
+    const chosen=()=>Array.from(boxes).filter(([,box])=>box.checked).map(([{id,revision}])=>({id,revision}))
+    let update=()=>{}
+    if (section==='review' && items.length) {
+      const sources=await data<{id:string,name:string,providers:{provider:string,allowed:boolean,paused:boolean,missing:boolean}[]}[]>('sources')
+      if (version!==generation) return
+      const bar=element('nav','',list,'reviewActions')
+      const all=element('button','全选本页',bar)
+      const scope=element('select','',bar) as HTMLSelectElement
+      scope.setAttribute('aria-label','重试媒体源与资料源')
+      for (const source of sources) for (const p of source.providers) {
+        if (p.allowed && !p.paused && !p.missing)
+          scope.add(new Option(source.name+' · '+source.id.slice(0,6)+' · '+p.provider,source.id+':'+p.provider))
+      }
+      if (!scope.length) scope.add(new Option('请先在媒体源授权',''))
+      const retry=element('button','重试所选',bar) as HTMLButtonElement
+      const local=element('button','仅保留本地信息',bar) as HTMLButtonElement
+      const note=element('small','',bar)
+      let busy=false
+      update=()=>{
+        const n=chosen().length
+        all.textContent=n===boxes.size?'取消全选':'全选本页'
+        retry.disabled=busy || !n || !scope.value
+        local.disabled=busy || !n
+        note.textContent=busy?'处理中…':'已选 '+n+' 项 · 只重试指定媒体源内的条目'
+      }
+      all.onclick=()=>{
+        const select=chosen().length!==boxes.size
+        for (const box of boxes.values()) box.checked=select
+        update()
+      }
+      async function submit(action:string) {
+        const rows=chosen(),[source,provider]=scope.value.split(':')
+        busy=true
+        update()
+        try {
+          const response=await fetch('scrape',{method:'POST',body:JSON.stringify({action,source,provider,rows})})
+          if (!response.ok) throw Error()
+          const result=await response.json()
+          if (version!==generation) return
+          if (rows.length===items.length && page) page--
+          await render()
+          get('notice').textContent=action==='localSelection'?'已保留本地信息 · '+rows.length+' 项':
+            '已匹配 '+result.matched+' · 待确认 '+result.review+' · 失败 '+result.failed+' · 跳过 '+(result.skipped+rows.length-result.total)
+        } catch {
+          busy=false
+          update()
+          note.textContent='处理失败，请核对授权并刷新待确认列表。'
+        }
+      }
+      retry.onclick=()=>void submit('retrySelection')
+      local.onclick=()=>void submit('localSelection')
+    }
     let group='',grid=list
     for (const row of items.slice(0,48)) {
       const heading=section==='home' ? query ? '搜索结果' : row.continuing ? '继续观看':'最近添加' : '媒体条目'
@@ -79,7 +131,15 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
       }
       const title=(section==='files' && row.filename) || row.franchise || (section==='series' && row.workTitle) || row.title || row.filename || '未命名'
       const label=row.episode==null ? '电影 / 未分集' : (row.season==null?'':'S'+row.season+' · ')+'第 '+row.episode+' 集'
-      const entry=element('button','',grid,'tile')
+      const cell=section==='review'?element('div','',grid,'reviewItem'):grid
+      if (section==='review') {
+        const box=element('input','',cell) as HTMLInputElement
+        box.type='checkbox'
+        box.setAttribute('aria-label','选择 '+title+' '+label)
+        box.onchange=()=>update()
+        boxes.set(row,box)
+      }
+      const entry=element('button','',cell,'tile')
       const art=element('span',Array.from(title)[0],entry,'art')
       void cover(art,row)
       if (row.score) element('mark','★ '+row.score.toFixed(1),art)
@@ -94,6 +154,7 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
         await select(row,entry.title)
       }
     }
+    update()
     get('pages').hidden=!page && items.length<=48
     button('prev').disabled=page===0
     button('next').disabled=items.length<=48

@@ -131,9 +131,11 @@ const server = createServer((req,res) => {
           req.setEncoding('utf8')
           for await (const chunk of req) {
             body+=chunk
-            if (body.length>4096) return reject(413)
+            if (body.length>8192) return reject(413)
           }
-          const {action,item,source,provider,language,category,title,refresh,candidate,revision,previous,enable}=JSON.parse(body)
+          const {action,item,source,provider,language,category,title,refresh,candidate,revision,previous,enable,rows}=JSON.parse(body)
+          if (action==='localSelection') return json(await library.processReview(rows,cancel.signal))
+          if (action==='retrySelection') return json(await library.processReview(rows,cancel.signal,{source,provider}))
           if (!library.scrapeOptions(item).some(s=>s.id===source)) return reject(403)
           if (action==='title') {
             if (title===null) return json(library.unlock(item,revision,'title'))
