@@ -5,7 +5,7 @@ Noppa is a local-first media library and player with a focus on anime. Use Noppa
 ## Before making changes
 
 1. Read the root README and inspect the relevant code, tests, manifests, and working tree. Preserve unrelated edits.
-2. Some checkouts include Git-ignored Muqi design notes. If available, start with docs/PRD.md and docs/ROADMAP.md, then consult the relevant files under docs/docs/ and the cases in docs/docs/acceptance.md. The consolidated draft duplicates these notes. Files under docs/reference/ describe historical behavior and research.
+2. Some checkouts include Git-ignored Muqi design notes. If available, start with dev-docs/PRD.md and dev-docs/ROADMAP.md, then consult the relevant files under dev-docs/docs/ and the cases in dev-docs/docs/acceptance.md. The consolidated draft duplicates these notes. Files under dev-docs/reference/ describe historical behavior and research. Legacy materials under docs/ may still be read, but do not write new content there.
 3. Distinguish adopted decisions, proposed interfaces, and observed behavior. Follow current Noppa decisions when legacy notes disagree. Keep essential contributor instructions in tracked files.
 4. Make the smallest change that delivers a verifiable result. Surface unresolved choices that could cause data loss, merge identities, or change watch history before committing to them.
 
@@ -22,13 +22,13 @@ Noppa is a local-first media library and player with a focus on anime. Use Noppa
 
 ## Technical documentation
 
-Keep all technical documentation, including setup instructions, commands, design notes, roadmaps and test reports, under docs/ even though Git ignores it. Do not edit the root README.md.
+Keep all documentation produced during development, including setup instructions, commands, design notes, roadmaps, and test reports, under dev-docs/ even though Git ignores it. Do not create or write new content under docs/ unless the user explicitly instructs otherwise. Do not edit the root README.md.
 
 ## Code comments
 
 - Write English comments for each meaningful block of new or modified code, including tests, unless its intent is already clear from names and structure.
 - Explain why a choice matters, which assumptions must hold, and what happens on failure. Document public API contracts, units, persistence boundaries, and subtle edge cases near the relevant code.
-- Prefer a short block comment or JSDoc over line-by-line narration. Update or remove stale comments whenever behavior changes. Keep strict JSON valid by documenting configuration choices under docs/.
+- Prefer a short block comment or JSDoc over line-by-line narration. Update or remove stale comments whenever behavior changes. Keep strict JSON valid by documenting configuration choices under dev-docs/.
 
 ## Repository and architecture
 
@@ -59,4 +59,4 @@ Start with an offline CLI that adds a source, scans it, reports coverage and err
 - **Playback (A11-A13).** Play real media, exit, restart, and measure resume error. Order events by session and sequence so a backward seek works and stale reports cannot overwrite progress. Test duplicate events, manual stops, crashes, and part boundaries. A crash or the end of one part must not mark the whole item watched.
 - **Identity and recovery.** Cover merged episodes, split files, alternate editions, verified copies, manual corrections, and replacement at the same path. Test recovery before enabling migration or automatic relinking.
 
-Use actual workspace commands when available. Document new runnable commands under docs/. Add regression tests for fixes. Report changed behavior, commands run, results, simulated failures, and untested platforms. Keep hardware measurements separate from estimates.
+Use actual workspace commands when available. Document new runnable commands under dev-docs/. Add regression tests for fixes. Report changed behavior, commands run, results, simulated failures, and untested platforms. Keep hardware measurements separate from estimates.
