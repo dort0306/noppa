@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { atomic } from './schema.ts'
-import { bundle, runtime, enoughMemory, localReview, type Reviewer, type Outcome } from './inference.ts'
+import { bundle, runtime, inferenceBackend, enoughMemory, localReview, type Reviewer, type Outcome } from './inference.ts'
 
 const defaultPolicy='release-group-1'
 export function inferenceStatus(db:DatabaseSync) {
   const grant=db.prepare('SELECT remaining,failures FROM inference_grant').get()
   return {enabled:!!grant,remaining:Number(grant?.remaining??0),paused:Number(grant?.failures)>=2,
-    bundle,policy:defaultPolicy,lowMemory:!enoughMemory()}
+    bundle,backend:inferenceBackend(),policy:defaultPolicy,lowMemory:!enoughMemory()}
 }
 
 /** A new explicit authorization rotates the generation, including on re-enable. */
@@ -112,7 +112,7 @@ export async function enhance(db:DatabaseSync,item:string,source:string,signal=n
         title=span.value
         suggestion=randomUUID()
         db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(suggestion,item,input.evidence,
-          'inference',null,null,title,null,null,JSON.stringify([bundle,runtime,policy,span.start,span.end]),revision)
+          'inference',null,null,title,null,null,JSON.stringify([bundle,runtime,policy,result.backend??"cpu",span.start,span.end]),revision)
       }
     }
     const failed=['backend','protocol','unavailable','timeout','startup'].includes(status)
