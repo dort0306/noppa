@@ -18,7 +18,7 @@ import { automatic, batch, reviewState, rules, setLocalOnly, type BatchProgress 
 
 // Derived only for navigation. Prefer explicit works, then provider IDs across
 // season folders. Offline names never cross source boundaries or override locks.
-const seriesIndex=`series_keys AS MATERIALIZED (
+const seriesIndexSql=`series_keys AS MATERIALIZED (
   SELECT i.id,i.work,
     (SELECT json_array(p.provider,p.external) FROM presentations p
       WHERE p.owner=i.id ORDER BY p.provider='tmdb' DESC LIMIT 1) remote,
@@ -36,11 +36,11 @@ const seriesIndex=`series_keys AS MATERIALIZED (
 
 /** Owns a SQLite connection. Wait for active scans before closing it. */
 export class Library {
-  private db: DatabaseSync
+  private readonly database: DatabaseSync
 
-  constructor(file: string) {
-    mkdirSync(dirname(file), { recursive: true })
-    const db = this.db = new DatabaseSync(file)
+  constructor(databasePath: string) {
+    mkdirSync(dirname(databasePath), { recursive: true })
+    const db = this.database = new DatabaseSync(databasePath)
     // Allow brief write contention between independent CLI processes.
     db.exec('PRAGMA busy_timeout=5000')
     // Raw parser evidence may still be queued when a gallery search starts.
@@ -51,21 +51,23 @@ export class Library {
 
   /** Reuse the source ID when a path resolves to an existing canonical root. */
   add(folder: string) {
-    const root = realpathSync.native(folder)
-    if (!statSync(root).isDirectory()) throw Error('Expected a directory')
-    this.db.prepare("INSERT INTO sources VALUES(?,?,'new') ON CONFLICT(root) DO NOTHING")
-      .run(randomUUID(), root)
-    return this.db.prepare('SELECT id,state FROM sources WHERE root=?').get(root)!
+    // Storing the canonical root makes equivalent paths reuse one source. The
+    // unique constraint on sources.root makes concurrent adds idempotent.
+    const sourceRoot = realpathSync.native(folder)
+    if (!statSync(sourceRoot).isDirectory()) throw Error('Expected a directory')
+    this.database.prepare("INSERT INTO sources VALUES(?,?,'new') ON CONFLICT(root) DO NOTHING")
+      .run(randomUUID(), sourceRoot)
+    return this.database.prepare('SELECT id,state FROM sources WHERE root=?').get(sourceRoot)!
   }
 
   sources() {
-    return this.db.prepare('SELECT * FROM sources').all()
+    return this.database.prepare('SELECT * FROM sources').all()
   }
 
   /** List binding and location rows, including unavailable media. */
   list(source?: string) {
     // Overlay source outages without losing the last known state of each location.
-    return this.db.prepare(`
+    return this.database.prepare(`
       SELECT i.id,i.title,i.episode,i.recognition, l.source, l.path, l.asset, a.bytes,
         CASE WHEN s.state='offline' THEN 'offline' ELSE l.state END AS availability
       FROM locations l JOIN sources s ON s.id=l.source JOIN assets a ON a.id=l.asset
@@ -80,8 +82,10 @@ export class Library {
   browse(section:string, query:string, offset:number) {
     if (!Number.isSafeInteger(offset) || offset<0) throw Error('Invalid offset')
     // Other pages do not need to materialize a library-wide series index.
-    const index=section==='series'?seriesIndex:'series_index(id,cluster) AS (SELECT NULL,NULL WHERE 0)'
-    return this.db.prepare(`WITH ${index}, gallery AS (
+    const indexSql=section==='series'?seriesIndexSql:'series_index(id,cluster) AS (SELECT NULL,NULL WHERE 0)'
+    // The query filters each section before pagination, then keeps one row per
+    // display cluster. Series clustering is display-only and never writes identity.
+    return this.database.prepare(`WITH ${indexSql}, gallery AS (
       SELECT i.id,i.title,i.revision,i.episode,i.season,i.recognition,i.work,i.rowid AS added,p.position_ms,p.watched,
         coalesce(p.position_ms>0 AND p.watched=0,0) AS continuing,
         CASE WHEN $section='series' THEN coalesce(f.id,si.cluster) ELSE i.id END AS cluster,
@@ -112,18 +116,18 @@ export class Library {
   }
 
   /** Franchise navigation never changes the active work's episode list. */
-  franchiseMembers(id:string) {
-    return this.db.prepare(`SELECT f.id,f.title,w.id work,w.title name,
+  franchiseMembers(itemId:string) {
+    return this.database.prepare(`SELECT f.id,f.title,w.id work,w.title name,
       (SELECT i.id FROM items i WHERE i.work=w.id AND i.archived=0
         ORDER BY i.episode IS NULL,i.season,i.episode,i.id LIMIT 1) target
       FROM items a JOIN members own ON own.work=a.work JOIN franchises f ON f.id=own.franchise
       JOIN members m ON m.franchise=f.id JOIN works w ON w.id=m.work
-      WHERE a.id=? AND target IS NOT NULL ORDER BY f.title,f.id,m.ordinal`).all(id)
+      WHERE a.id=? AND target IS NOT NULL ORDER BY f.title,f.id,m.ordinal`).all(itemId)
   }
 
   /** Match the gallery cluster without creating bindings or transferring history. */
-  episodes(id:string) {
-    return this.db.prepare(`WITH ${seriesIndex} SELECT i.id,i.work,w.title AS workTitle,i.title,i.episode,i.season,i.recognition,
+  episodes(itemId:string) {
+    return this.database.prepare(`WITH ${seriesIndexSql} SELECT i.id,i.work,w.title AS workTitle,i.title,i.episode,i.season,i.recognition,
       p.position_ms,p.watched,
       (SELECT a.thumbnail FROM bindings b JOIN analysis a ON a.asset=b.asset
         WHERE b.item=i.id AND a.thumbnail IS NOT NULL ORDER BY b.part LIMIT 1) AS thumbnail
@@ -133,183 +137,207 @@ export class Library {
         i.id=anchor.id OR i.work=anchor.work OR
         (anchor.work IS NULL AND i.work IS NULL AND i.episode IS NOT NULL AND anchor.episode IS NOT NULL
           AND (SELECT cluster FROM series_index WHERE id=i.id)=(SELECT cluster FROM series_index WHERE id=anchor.id)))
-      ORDER BY i.season IS NULL,i.season,i.episode IS NULL,i.episode,i.title,i.id`).all(id)
+      ORDER BY i.season IS NULL,i.season,i.episode IS NULL,i.episode,i.title,i.id`).all(itemId)
   }
 
   /** Page logical identities before expanding locations, including offline sources. */
   items(source?: string, limit = 50, offset = 0) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500 ||
         !Number.isSafeInteger(offset) || offset < 0) throw Error('Invalid page')
-    return this.db.prepare(`SELECT i.* FROM items i WHERE i.archived=0 AND (? IS NULL OR EXISTS (
+    return this.database.prepare(`SELECT i.* FROM items i WHERE i.archived=0 AND (? IS NULL OR EXISTS (
       SELECT 1 FROM bindings b JOIN locations l ON b.asset=l.asset
       WHERE b.item=i.id AND l.source=?)) ORDER BY i.id LIMIT ? OFFSET ?`)
       .all(source ?? null,source ?? null,limit,offset)
   }
 
-  detail(id: string) {
-    const item = this.db.prepare('SELECT * FROM items WHERE id=?').get(id)
-    if (!item) throw Error('Unknown item')
-    const bindings = this.db.prepare(`SELECT b.*,l.source,l.path,a.info,a.thumbnail,
+  detail(itemId: string) {
+    const itemRow = this.database.prepare('SELECT * FROM items WHERE id=?').get(itemId)
+    if (!itemRow) throw Error('Unknown item')
+    const bindingRows = this.database.prepare(`SELECT b.*,l.source,l.path,a.info,a.thumbnail,
       CASE WHEN s.state='offline' THEN 'offline' ELSE coalesce(l.state,'missing') END availability
       FROM bindings b LEFT JOIN analysis a ON a.asset=b.asset LEFT JOIN locations l ON l.asset=b.asset LEFT JOIN sources s ON s.id=l.source
-      WHERE b.item=? ORDER BY b.part,l.source,l.path`).all(id)
-    const evidence = this.db.prepare(`SELECT DISTINCT e.*,p.digest,p.verified FROM evidence e LEFT JOIN proofs p ON p.evidence=e.id JOIN bindings b ON b.asset=e.asset
-      WHERE b.item=?`).all(id)
-    const locks = this.db.prepare('SELECT field,value FROM locks WHERE item=?').all(id)
-    const timelines=this.db.prepare(`SELECT t.*,c.binding,c.offset_ms FROM timelines t
-      LEFT JOIN checkpoints c ON c.timeline=t.id WHERE t.item=?`).all(id)
-    const legacy=this.db.prepare('SELECT * FROM legacy_history WHERE item=?').get(id)
-    return {item,bindings,timelines,legacy,history:this.history(id),evidence,locks,candidates:this.review(id)}
+      WHERE b.item=? ORDER BY b.part,l.source,l.path`).all(itemId)
+    const evidenceRows = this.database.prepare(`SELECT DISTINCT e.*,p.digest,p.verified FROM evidence e LEFT JOIN proofs p ON p.evidence=e.id JOIN bindings b ON b.asset=e.asset
+      WHERE b.item=?`).all(itemId)
+    const lockRows = this.database.prepare('SELECT field,value FROM locks WHERE item=?').all(itemId)
+    const timelineRows=this.database.prepare(`SELECT t.*,c.binding,c.offset_ms FROM timelines t
+      LEFT JOIN checkpoints c ON c.timeline=t.id WHERE t.item=?`).all(itemId)
+    const legacyRow=this.database.prepare('SELECT * FROM legacy_history WHERE item=?').get(itemId)
+    return {item:itemRow,bindings:bindingRows,timelines:timelineRows,legacy:legacyRow,
+      history:this.history(itemId),evidence:evidenceRows,locks:lockRows,candidates:this.review(itemId)}
   }
 
   createGroup(kind:'work'|'franchise',title:string) {
     if (typeof title!=='string' || !title.trim() || !['work','franchise'].includes(kind)) throw Error('Invalid group')
-    const id=randomUUID()
-    this.db.prepare(kind==='work'?'INSERT INTO works VALUES(?,?)':'INSERT INTO franchises VALUES(?,?)').run(id,title)
-    return {id,title}
+    const groupId=randomUUID()
+    this.database.prepare(kind==='work'?'INSERT INTO works VALUES(?,?)':'INSERT INTO franchises VALUES(?,?)')
+      .run(groupId,title)
+    return {id:groupId,title}
   }
 
-  assign(item:string,revision:number,work:string|null) {
-    if (!this.db.prepare('UPDATE items SET work=?,revision=revision+1 WHERE id=? AND revision=? AND archived=0')
-      .run(work,item,revision).changes) throw Error('Revision conflict')
-    return {revision:revision+1}
+  assign(itemId:string,expectedRevision:number,workId:string|null) {
+    if (!this.database.prepare('UPDATE items SET work=?,revision=revision+1 WHERE id=? AND revision=? AND archived=0')
+      .run(workId,itemId,expectedRevision).changes) throw Error('Revision conflict')
+    return {revision:expectedRevision+1}
   }
 
   groups() {
-    const works=this.db.prepare('SELECT * FROM works ORDER BY title,id').all()
-    const franchises=this.db.prepare('SELECT * FROM franchises ORDER BY title,id').all().map(f=>({
-      ...f,members:this.db.prepare('SELECT work,ordinal FROM members WHERE franchise=? ORDER BY ordinal').all(f.id)
+    const works=this.database.prepare('SELECT * FROM works ORDER BY title,id').all()
+    const franchises=this.database.prepare('SELECT * FROM franchises ORDER BY title,id').all().map(franchise=>({
+      ...franchise,members:this.database.prepare('SELECT work,ordinal FROM members WHERE franchise=? ORDER BY ordinal')
+        .all(franchise.id)
     }))
     return {works,franchises}
   }
 
   /** Replace the ordered membership atomically. Omitting a work only detaches it. */
-  members(franchise:string,works:string[]) {
-    return atomic(this.db,()=>{
-      if (!Array.isArray(works) || !works.every(w=>typeof w==='string') ||
-          !this.db.prepare('SELECT 1 FROM franchises WHERE id=?').get(franchise)) throw Error('Invalid members')
-      this.db.prepare('DELETE FROM members WHERE franchise=?').run(franchise)
-      const add=this.db.prepare('INSERT INTO members VALUES(?,?,?)')
-      works.forEach((work,i)=>add.run(franchise,work,i))
-      return {franchise,works}
+  members(franchiseId:string,workIds:string[]) {
+    return atomic(this.database,()=>{
+      if (!Array.isArray(workIds) || !workIds.every(workId=>typeof workId==='string') ||
+          !this.database.prepare('SELECT 1 FROM franchises WHERE id=?').get(franchiseId)) throw Error('Invalid members')
+      // Replace membership as one transaction so readers never see a partial order.
+      this.database.prepare('DELETE FROM members WHERE franchise=?').run(franchiseId)
+      const insertMember=this.database.prepare('INSERT INTO members VALUES(?,?,?)')
+      workIds.forEach((workId,ordinal)=>insertMember.run(franchiseId,workId,ordinal))
+      return {franchise:franchiseId,works:workIds}
     })
   }
 
-  verify(evidence:string,signal?:AbortSignal) { return verify(this.db,evidence,signal) }
-  linkCopy(evidence:string,asset:string) { return linkCopy(this.db,evidence,asset) }
+  verify(evidenceId:string,signal?:AbortSignal) { return verify(this.database,evidenceId,signal) }
+  linkCopy(evidenceId:string,targetAssetId:string) { return linkCopy(this.database,evidenceId,targetAssetId) }
 
   review(item:string) {
-    return this.db.prepare('SELECT * FROM candidates WHERE item=? ORDER BY rowid DESC').all(item)
+    return this.database.prepare('SELECT * FROM candidates WHERE item=? ORDER BY rowid DESC').all(item)
   }
 
   edit(item:string,revision:number,field:string,value:unknown) {
-    return correct(this.db,item,revision,field,value)
+    return correct(this.database,item,revision,field,value)
   }
 
   confirm(item:string,revision:number,candidate:string) { return this.edit(item,revision,'match',candidate) }
-  unlock(item:string,revision:number,field:string) { return correct(this.db,item,revision,field,null,true) }
-  authorize(source:string,provider:Provider,enable:boolean) { return authorize(this.db,source,provider,enable) }
-  setTmdbToken(value:string) { setTmdbToken(this.db,value) }
-  hasTmdbToken() { return !!tmdbToken(this.db) }
-  validateTmdbToken(request?:typeof fetch) { return validateTmdbToken(this.db,request) }
-  scrapeRules() { return rules(this.db) }
-  automatic(source:string,provider:Provider,enabled:boolean) { automatic(this.db,source,provider,enabled) }
+  unlock(item:string,revision:number,field:string) { return correct(this.database,item,revision,field,null,true) }
+  authorize(source:string,provider:Provider,enable:boolean) { return authorize(this.database,source,provider,enable) }
+  setTmdbToken(value:string) { setTmdbToken(this.database,value) }
+  hasTmdbToken() { return !!tmdbToken(this.database) }
+  validateTmdbToken(request?:typeof fetch) { return validateTmdbToken(this.database,request) }
+  scrapeRules() { return rules(this.database) }
+  automatic(source:string,provider:Provider,enabled:boolean) { automatic(this.database,source,provider,enabled) }
   batch(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void,request?:typeof fetch) {
-    return batch(this.db,source,provider,signal,progress,request)
+    return batch(this.database,source,provider,signal,progress,request)
   }
   recheck(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void,request?:typeof fetch) {
-    return recheck(this.db,source,provider,signal,progress,undefined,request)
+    return recheck(this.database,source,provider,signal,progress,undefined,request)
   }
   /** Only operate on the current revision of still-pending rows from one page.
    * A local-only decision applies atomically. Online retries also recheck after I/O. */
-  async processReview(rows:{id:string,revision:number}[],signal:AbortSignal,
-    target?:{source:string,provider:Provider},request?:typeof fetch) {
-    if (!Array.isArray(rows) || !rows.length || rows.length>48) throw Error('Invalid selection')
-    const selection=new Map(rows.map(r=>[r.id,r.revision]))
-    if (selection.size!==rows.length) throw Error('Duplicate selection')
-    atomic(this.db,()=>{
-      const pending=this.db.prepare(`SELECT 1 FROM items i WHERE i.id=? AND i.revision=? AND i.archived=0
+  async processReview(selectedRows:{id:string,revision:number}[],signal:AbortSignal,
+    retryTarget?:{source:string,provider:Provider},request?:typeof fetch) {
+    if (!Array.isArray(selectedRows) || !selectedRows.length || selectedRows.length>48)
+      throw Error('Invalid selection')
+    const selectedRevisions=new Map(selectedRows.map(itemRow=>[itemRow.id,itemRow.revision]))
+    if (selectedRevisions.size!==selectedRows.length) throw Error('Duplicate selection')
+    atomic(this.database,()=>{
+      const isPending=this.database.prepare(`SELECT 1 FROM items i WHERE i.id=? AND i.revision=? AND i.archived=0
         AND NOT EXISTS(SELECT 1 FROM locks WHERE item=i.id)
         AND NOT EXISTS(SELECT 1 FROM local_only WHERE item=i.id)
         AND (NOT EXISTS(SELECT 1 FROM presentations WHERE owner=coalesce(i.work,i.id))
           OR EXISTS(SELECT 1 FROM match_reviews r WHERE r.item=i.id AND r.revision=i.revision
             AND (r.reason LIKE '复核 · %' OR NOT EXISTS(SELECT 1 FROM presentations WHERE owner=coalesce(i.work,i.id) AND provider=r.provider))))`)
-      for (const {id,revision} of rows) {
-        if (!pending.get(id,revision)) throw Error('Stale review')
-        if (!target) {
-          this.db.prepare('INSERT INTO local_only VALUES(?)').run(id)
-          this.db.prepare('UPDATE items SET revision=revision+1 WHERE id=?').run(id)
+      for (const {id:itemId,revision:itemRevision} of selectedRows) {
+        if (!isPending.get(itemId,itemRevision)) throw Error('Stale review')
+        // The batch-local decision is all-or-nothing: one stale row rolls back
+        // every local-only marker and revision bump in this transaction.
+        if (!retryTarget) {
+          this.database.prepare('INSERT INTO local_only VALUES(?)').run(itemId)
+          this.database.prepare('UPDATE items SET revision=revision+1 WHERE id=?').run(itemId)
         }
       }
     })
-    if (!target) return {processed:rows.length}
+    if (!retryTarget) return {processed:selectedRows.length}
     // A previously scraped conflict must not be silently skipped by the
     // normal batch checkpoint or force a new lookup for an existing object.
-    const saved=this.db.prepare(`SELECT 1 FROM items i JOIN presentations p ON p.owner=coalesce(i.work,i.id)
+    const hasPresentation=this.database.prepare(`SELECT 1 FROM items i JOIN presentations p ON p.owner=coalesce(i.work,i.id)
       WHERE i.id=? AND p.provider=?`)
-    const cached=new Map([...selection].filter(([id])=>saved.get(id,target.provider)))
-    for (const id of cached.keys()) selection.delete(id)
-    if (!cached.size) return batch(this.db,target.source,target.provider,signal,()=>{},request,selection)
-    const result=await recheck(this.db,target.source,target.provider,signal,()=>{},cached,request)
-    if (selection.size && !signal.aborted) {
-      const online=await batch(this.db,target.source,target.provider,signal,()=>{},request,selection)
-      for (const key of ['total','processed','matched','review','failed','skipped'] as const) result[key]+=online[key]
+    const alreadyScraped=new Map([...selectedRevisions]
+      .filter(([itemId])=>hasPresentation.get(itemId,retryTarget.provider)))
+    for (const itemId of alreadyScraped.keys()) selectedRevisions.delete(itemId)
+    if (!alreadyScraped.size)
+      return batch(this.database,retryTarget.source,retryTarget.provider,signal,()=>{},request,selectedRevisions)
+    const result=await recheck(this.database,retryTarget.source,retryTarget.provider,signal,()=>{},
+      alreadyScraped,request)
+    if (selectedRevisions.size && !signal.aborted) {
+      const onlineProgress=await batch(this.database,retryTarget.source,retryTarget.provider,signal,()=>{},
+        request,selectedRevisions)
+      for (const counterKey of ['total','processed','matched','review','failed','skipped'] as const)
+        result[counterKey]+=onlineProgress[counterKey]
     }
     return result
   }
 
-  reviewState(item:string) {return reviewState(this.db,item)}
-  setLocalOnly(item:string,revision:number,enabled:boolean) { setLocalOnly(this.db,item,revision,enabled) }
+  reviewState(itemId:string) {return reviewState(this.database,itemId)}
+  setLocalOnly(itemId:string,expectedRevision:number,enabled:boolean) {
+    setLocalOnly(this.database,itemId,expectedRevision,enabled)
+  }
   installInference(archive:string,signal:AbortSignal) { return installInference(archive,signal) }
-  configureInference(enable:boolean,budget?:number) { return configureInference(this.db,enable,budget) }
-  inferenceStatus() { return inferenceStatus(this.db) }
-  enhance(item:string,source:string,signal?:AbortSignal) { return enhance(this.db,item,source,signal) }
-  search(item:string,source:string,provider:Provider,language:string,category?:'tv'|'movie',request?:typeof fetch,refresh=false,signal?:AbortSignal) {
-    return search(this.db,item,source,provider,language,category,request,refresh,signal)
+  configureInference(enable:boolean,reviewBudget?:number) {
+    return configureInference(this.database,enable,reviewBudget)
   }
-  localized(item:string,language:string) { return localized(this.db,item,language) }
-  presentation(item:string) { return presentation(this.db,item) }
-  scrapeOptions(item:string) { return scrapeOptions(this.db,item) }
-  artwork(id:string) { return this.db.prepare('SELECT mime,bytes FROM artwork WHERE id=?').get(id) }
-  lookup(item:string,source:string,provider:Provider,language:string,category:'tv'|'movie',title:string,
+  inferenceStatus() { return inferenceStatus(this.database) }
+  enhance(itemId:string,sourceId:string,signal?:AbortSignal) {
+    return enhance(this.database,itemId,sourceId,signal)
+  }
+  search(itemId:string,sourceId:string,provider:Provider,language:string,category?:'tv'|'movie',
+    request?:typeof fetch,refresh=false,signal?:AbortSignal) {
+    return search(this.database,itemId,sourceId,provider,language,category,request,refresh,signal)
+  }
+  localized(itemId:string,language:string) { return localized(this.database,itemId,language) }
+  presentation(itemId:string) { return presentation(this.database,itemId) }
+  scrapeOptions(itemId:string) { return scrapeOptions(this.database,itemId) }
+  artwork(artworkId:string) {
+    return this.database.prepare('SELECT mime,bytes FROM artwork WHERE id=?').get(artworkId)
+  }
+  lookup(itemId:string,sourceId:string,provider:Provider,language:string,category:'tv'|'movie',title:string,
     refresh=false,signal?:AbortSignal,request?:typeof fetch) {
-    return search(this.db,item,source,provider,language,category,request,refresh,signal,undefined,title)
+    return search(this.database,itemId,sourceId,provider,language,category,request,refresh,signal,undefined,title)
   }
-  scrape(item:string,candidate:string,revision:number,previous:string,request?:typeof fetch,signal?:AbortSignal) {
-    return scrape(this.db,item,candidate,revision,previous,request,signal)
+  scrape(itemId:string,candidateId:string,expectedRevision:number,previousPresentationId:string,
+    request?:typeof fetch,signal?:AbortSignal) {
+    return scrape(this.database,itemId,candidateId,expectedRevision,previousPresentationId,request,signal)
   }
-  worker(signal?:AbortSignal) { return worker(this.db,signal) }
-  jobs() { return this.db.prepare('SELECT id,kind,target,version,state,attempt,error FROM jobs').all() }
-  retry(id:number) {
-    if (!this.db.prepare(`UPDATE jobs SET state='pending',due=0,error=NULL WHERE id=? AND state IN ('failed','done')`)
-      .run(id).changes) throw Error('Job unavailable')
-    return {id}
+  worker(signal?:AbortSignal) { return worker(this.database,signal) }
+  jobs() { return this.database.prepare('SELECT id,kind,target,version,state,attempt,error FROM jobs').all() }
+  retry(jobId:number) {
+    if (!this.database.prepare(`UPDATE jobs SET state='pending',due=0,error=NULL WHERE id=? AND state IN ('failed','done')`)
+      .run(jobId).changes) throw Error('Job unavailable')
+    return {id:jobId}
   }
 
   /** Default to the latest scan by insertion order, including scans still running. */
-  status(id?: string) {
-    const row = id ? this.db.prepare('SELECT * FROM scans WHERE id=?').get(id)
-      : this.db.prepare('SELECT * FROM scans ORDER BY rowid DESC LIMIT 1').get()
-    if (!row) throw Error('Unknown scan')
-    return { ...row, state: String(row.state), directories: Number(row.directories), coverage: this.db.prepare('SELECT path,result FROM coverage WHERE scan=?').all(row.id) }
+  status(scanId?: string) {
+    const scanRow = scanId ? this.database.prepare('SELECT * FROM scans WHERE id=?').get(scanId)
+      : this.database.prepare('SELECT * FROM scans ORDER BY rowid DESC LIMIT 1').get()
+    if (!scanRow) throw Error('Unknown scan')
+    return {...scanRow,state:String(scanRow.state),directories:Number(scanRow.directories),
+      coverage:this.database.prepare('SELECT path,result FROM coverage WHERE scan=?').all(scanRow.id)}
   }
 
   /** Return the persisted report even for partial, offline, or cancelled scans. */
-  async scan(source: string, options?: Parameters<typeof scan>[2]) {
-    return this.status(await scan(this.db, source, options))
+  async scan(sourceId: string, scanOptions?: Parameters<typeof scan>[2]) {
+    return this.status(await scan(this.database, sourceId, scanOptions))
   }
 
-  preview(input:Arrangement) { return organize(this.db,input) }
-  arrange(input:Arrangement) { return organize(this.db,input,true) }
-  plan(item:string,timeline?:string) { return createPlan(this.db,item,timeline) }
+  preview(arrangement:Arrangement) { return organize(this.database,arrangement) }
+  arrange(arrangement:Arrangement) { return organize(this.database,arrangement,true) }
+  plan(itemId:string,timelineId?:string) { return createPlan(this.database,itemId,timelineId) }
 
-  report(session: string, seq: number, kind: EventKind, ms: number,binding?:string,seekBinding?:string) {
-    return report(this.db,session,seq,kind,ms,binding,seekBinding)
+  report(sessionId:string,sequence:number,kind:EventKind,positionMs:number,
+    currentBindingId?:string,seekBindingId?:string) {
+    return report(this.database,sessionId,sequence,kind,positionMs,currentBindingId,seekBindingId)
   }
 
-  history(item: string) {
-    return this.db.prepare('SELECT * FROM playback WHERE item=?').get(item) ?? null
+  history(itemId: string) {
+    return this.database.prepare('SELECT * FROM playback WHERE item=?').get(itemId) ?? null
   }
 
-  close() { this.db.close() }
+  close() { this.database.close() }
 }

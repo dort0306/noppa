@@ -11,6 +11,8 @@ export async function sourceCards(list:HTMLElement,valid:()=>boolean,jobs:boolea
   const notice=document.getElementById('notice')!
   let serial=0
   async function update() {
+    // Only the latest request may replace the cards; an older response can arrive
+    // after a section switch and must not overwrite the new view.
     const version=++serial
     const response=await fetch('sources')
     if (!response.ok) throw Error()
@@ -19,55 +21,55 @@ export async function sourceCards(list:HTMLElement,valid:()=>boolean,jobs:boolea
     const fragment=document.createDocumentFragment()
     let active=false
     function node(parent:Node,tag:string,text:string) {
-      const el=document.createElement(tag)
-      el.textContent=text
-      parent.appendChild(el)
-      return el
+      const child=document.createElement(tag)
+      child.textContent=text
+      parent.appendChild(child)
+      return child
     }
     if (!jobs) node(fragment,'p','每个媒体源单独授权。批量匹配会发送解析出的片名和类型。开启自动匹配会立即运行，此后每次完整扫描结束再运行。复核已刮削时先查缓存，资料不足时向已授权服务按作品编号补查，跳过人工更正。')
     if (!jobs && !sources.length) node(fragment,'p','请先添加媒体源。')
     for (const source of sources) {
-      if (jobs && !source.providers.some(p=>p.state)) continue
+      if (jobs && !source.providers.some(provider=>provider.state)) continue
       const card=node(fragment,'article','')
       card.className='panel sourceCard'
       const head=node(card,'header','')
       node(head,'strong',source.name+' · '+source.id.slice(0,6)+'　'+(states[source.state] || source.state))
       function action(parent:HTMLElement,provider:string,key:string,label:string,disabled=false) {
-        const btn=node(parent,'button',label) as HTMLButtonElement
-        btn.dataset.action=key
-        btn.disabled=disabled
-        btn.onclick=async()=>{
-          btn.disabled=true
+        const button=node(parent,'button',label) as HTMLButtonElement
+        button.dataset.action=key
+        button.disabled=disabled
+        button.onclick=async()=>{
+          button.disabled=true
           try {
             const result=await fetch('batch?'+new URLSearchParams({source:source.id,provider,action:key}),{method:'POST'})
             if (!result.ok) throw Error()
             const report=await result.json()
             notice.textContent=key==='scan'?'扫描 · '+(states[report.state] || report.state):''
             await update()
-          } catch {notice.textContent='操作失败，请检查授权、令牌或稍后重试。';btn.disabled=false}
+          } catch {notice.textContent='操作失败，请检查授权、令牌或稍后重试。';button.disabled=false}
         }
       }
       if (!jobs) action(head,'tmdb','scan','重新扫描')
-      for (const p of source.providers) {
-        if (jobs && !p.state) continue
-        const busy=p.state==='waiting'||p.state==='running'||p.state==='queued'
+      for (const provider of source.providers) {
+        if (jobs && !provider.state) continue
+        const busy=provider.state==='waiting'||provider.state==='running'||provider.state==='queued'
         active ||= busy
         const group=node(card,'div','')
-        group.dataset.provider=p.provider
+        group.dataset.provider=provider.provider
         const bar=node(group,'nav','')
-        node(bar,'strong',p.provider==='bangumi'?'Bangumi':'TMDB')
+        node(bar,'strong',provider.provider==='bangumi'?'Bangumi':'TMDB')
         if (!jobs) {
-          action(bar,p.provider,p.allowed?'revoke':'grant',p.allowed?'撤销授权':'允许联网')
-          action(bar,p.provider,p.automatic?'manual':'auto',p.automatic?'关闭自动匹配':'开启自动匹配',!p.automatic && (!p.allowed||p.missing||p.paused||busy))
+          action(bar,provider.provider,provider.allowed?'revoke':'grant',provider.allowed?'撤销授权':'允许联网')
+          action(bar,provider.provider,provider.automatic?'manual':'auto',provider.automatic?'关闭自动匹配':'开启自动匹配',!provider.automatic && (!provider.allowed||provider.missing||provider.paused||busy))
         }
-        if (busy) action(bar,p.provider,'stop','取消任务')
+        if (busy) action(bar,provider.provider,'stop','取消任务')
         else {
-          action(bar,p.provider,'run','批量匹配',!p.allowed||p.missing||p.paused)
-          action(bar,p.provider,'recheck','复核已刮削')
+          action(bar,provider.provider,'run','批量匹配',!provider.allowed||provider.missing||provider.paused)
+          action(bar,provider.provider,'recheck','复核已刮削')
         }
-        const progress=p.progress
-        const text=[p.missing?'请在设置中保存 TMDB 令牌':p.paused?'授权暂停，请检查令牌或稍后重试':'',
-          p.state?states[p.state]:'',progress?progress.processed+'/'+progress.total+(progress.corrected==null?'　已匹配 '+progress.matched:'　已核对 '+progress.matched+'　已更正 '+progress.corrected+'　联网补查 '+(progress.supplemented??0))+'　待确认 '+progress.review+'　跳过 '+progress.skipped+'　失败 '+progress.failed:''].filter(Boolean)
+        const progress=provider.progress
+        const text=[provider.missing?'请在设置中保存 TMDB 令牌':provider.paused?'授权暂停，请检查令牌或稍后重试':'',
+          provider.state?states[provider.state]:'',progress?progress.processed+'/'+progress.total+(progress.corrected==null?'　已匹配 '+progress.matched:'　已核对 '+progress.matched+'　已更正 '+progress.corrected+'　联网补查 '+(progress.supplemented??0))+'　待确认 '+progress.review+'　跳过 '+progress.skipped+'　失败 '+progress.failed:''].filter(Boolean)
         node(group,'small',text.join(' · '))
       }
     }

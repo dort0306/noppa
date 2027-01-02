@@ -56,7 +56,7 @@ export async function showDetail(id:string,selected:Selected) {
   const previousCut=current?.id===id ? cut.value : ''
   notify=selected
   current=undefined
-  for (const key of ['play','native','chooseCover','scrape']) button(key).disabled=true
+  for (const buttonId of ['play','native','chooseCover','scrape']) button(buttonId).disabled=true
   cut.hidden=true
   get('franchises').replaceChildren()
   get('episodes').replaceChildren()
@@ -81,7 +81,7 @@ export async function showDetail(id:string,selected:Selected) {
   }
   const poster=get('poster'),backdrop=get('backdrop')
   backdrop.replaceChildren()
-  const preview=row.thumbnail || (row.work && rows.find(r=>r.thumbnail)?.thumbnail) || null
+  const preview=row.thumbnail || (row.work && rows.find(episode=>episode.thumbnail)?.thumbnail) || null
   metadata(row,details,async()=>{await refreshDetail()},id=>{
     poster.textContent=Array.from(title)[0]
     void cover(poster,{...row,poster:id,thumbnail:preview})
@@ -95,8 +95,8 @@ export async function showDetail(id:string,selected:Selected) {
     image.onerror=()=>image.remove()
     backdrop.append(image)
   } else void cover(backdrop,row)
-  cut.replaceChildren(...details.cuts.map(c=>new Option(c.label,c.id)))
-  if (previousCut && details.cuts.some(c=>c.id===previousCut)) cut.value=previousCut
+  cut.replaceChildren(...details.cuts.map(cutOption=>new Option(cutOption.label,cutOption.id)))
+  if (previousCut && details.cuts.some(cutOption=>cutOption.id===previousCut)) cut.value=previousCut
   cut.hidden=details.cuts.length<2
   button('play').textContent=row.watched?'▶　重新播放':row.position_ms?'▶　继续播放':'▶　播放'
   button('chooseCover').disabled=false
@@ -120,14 +120,14 @@ export async function showDetail(id:string,selected:Selected) {
   get('series').hidden=rows.length<2 && row.episode==null
   get('groupLabel').textContent=row.work?'分集':rows.length>1?'关联分集候选':'分集'
   if (!get('series').hidden) {
-    for (const season of new Set(rows.map(r=>r.season))) {
+    for (const season of new Set(rows.map(episode=>episode.season))) {
       const tab=document.createElement('button')
       tab.textContent=seasonName(season)
       tab.setAttribute('aria-pressed',String(row.season===season))
-      tab.onclick=()=>choose(rows.find(r=>r.season===season)!.id)
+      tab.onclick=()=>choose(rows.find(episode=>episode.season===season)!.id)
       get('seasons').append(tab)
     }
-    for (const item of rows.filter(r=>r.season===row.season)) {
+    for (const item of rows.filter(episode=>episode.season===row.season)) {
       const tile=document.createElement('button')
       tile.setAttribute('aria-current',String(item.id===id))
       const frame=document.createElement('span')
@@ -172,10 +172,11 @@ file.onchange=async()=>{
     canvas.width=480
     canvas.height=720
     const scale=Math.max(480/image.width,720/image.height)
-    const w=image.width*scale,h=image.height*scale
-    canvas.getContext('2d')!.drawImage(image,(480-w)/2,(720-h)/2,w,h)
+    const scaledWidth=image.width*scale,scaledHeight=image.height*scale
+    canvas.getContext('2d')!.drawImage(image,(480-scaledWidth)/2,(720-scaledHeight)/2,scaledWidth,scaledHeight)
     image.close()
     await invoke('saveCover',{id:row.work || row.id,url:canvas.toDataURL('image/jpeg',0.9)})
+    // A slow save must not refresh a detail view that now belongs to another episode.
     if (current===row) await refreshDetail()
   } catch {get('status').textContent='无法保存封面，请选择 16 MiB 以内的 JPG、PNG 或 WebP。'}
 }

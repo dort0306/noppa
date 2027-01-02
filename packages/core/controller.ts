@@ -82,14 +82,14 @@ export class PlaybackController {
   private readonly cancelled = new Promise<'cancelled'>(resolve => {
     this.cancelResolve = resolve
   })
-  private coreSeq = 0
-  private loadId=0
-  private engineSeq = 0
-  private lastValidMs: number | undefined
+  private coreSequence = 0
+  private loadGeneration=0
+  private engineSequence = 0
+  private lastValidPositionMs: number | undefined
   private lastCommitAt = 0
-  private timer: ReturnType<typeof setTimeout> | undefined
-  private settle: { resolve: () => void; reject: (error: unknown) => void } | undefined
-  private pending: Promise<void> = Promise.resolve()
+  private progressTimer: ReturnType<typeof setTimeout> | undefined
+  private pendingSettlement: { resolve: () => void; reject: (error: unknown) => void } | undefined
+  private publicOpenPromise: Promise<void> = Promise.resolve()
 
   constructor(options: PlaybackControllerOptions) {
     this.options = {...options}
@@ -110,39 +110,39 @@ export class PlaybackController {
    * created Plan used by the legacy play() wrapper. Resolves on normal terminal
    * facts (ended/stopped) and rejects on failures.
    */
-  open(target: string | Plan): Promise<void> {
+  open(playbackTarget: string | Plan): Promise<void> {
     if (this.opened) return Promise.reject(Error('Playback already opened'))
     if (this.disposed || this.closing || this.closed) return Promise.reject(Error('Playback disposed'))
     this.opened = true
     // Bind the public promise before any await. engine.open() may never return,
     // so dispose() must settle the exact promise callers already hold.
-    this.pending = new Promise<void>((resolve, reject) => {
-      this.settle = { resolve, reject }
+    this.publicOpenPromise = new Promise<void>((resolve, reject) => {
+      this.pendingSettlement = { resolve, reject }
     })
-    void this.runOpen(target).catch(error => {
+    void this.runOpen(playbackTarget).catch(error => {
       // Local settlement fallback: an unexpected orchestration error still
       // rejects the public request instead of leaking an unhandled promise.
-      this.settle?.reject(error)
+      this.pendingSettlement?.reject(error)
     })
-    return this.pending
+    return this.publicOpenPromise
   }
 
-  private async runOpen(target: string | Plan): Promise<void> {
-    let plan: Plan
+  private async runOpen(playbackTarget: string | Plan): Promise<void> {
+    let resolvedPlan: Plan
     try {
-      if (typeof target === 'string') {
+      if (typeof playbackTarget === 'string') {
         // Validate the chosen adapter before plan() replaces the item's session ownership.
         await this.checkEngine()
         if (this.disposed || this.closing || this.closed) throw Error('Playback disposed')
-        plan = this.options.library.plan(target,this.options.timeline)
+        resolvedPlan = this.options.library.plan(playbackTarget,this.options.timeline)
       } else {
-        plan = target
+        resolvedPlan = playbackTarget
       }
     } catch (error) {
       // Explicit disposal owns cancellation even if a pending check settles late.
       if (this.disposed) {
         await this.releaseEngine()
-        this.settle?.reject(Error('Playback disposed'))
+        this.pendingSettlement?.reject(Error('Playback disposed'))
         return
       }
       // check/plan failures happen before a new session is opened or history is
@@ -152,87 +152,89 @@ export class PlaybackController {
       if (releaseError !== undefined) this.options.onError?.(releaseError)
       this.closed = true
       this.setState('closed')
-      this.settle?.reject(error)
+      this.pendingSettlement?.reject(error)
       return
     }
     if (this.disposed || this.closing || this.closed) {
       await this.releaseEngine()
-      this.settle?.reject(Error('Playback disposed'))
+      this.pendingSettlement?.reject(Error('Playback disposed'))
       return
     }
-    this.plan = plan
+    this.plan = resolvedPlan
     // The first valid sample saves immediately; later commits follow the interval.
     this.lastCommitAt = this.now() - this.interval
     this.setState('opening')
     try {
-      await this.load(plan)
+      await this.loadPlan(resolvedPlan)
     } catch (error) {
       // Setup failed before any terminal fact. Persist an error state (Core keeps
       // the checkpoint) and release the engine without retrying or switching.
       if (!this.closing && !this.disposed) {
-        this.startClose({ write: { kind: 'error', ms: this.lastValidMs ?? plan.resumeMs }, error })
+        this.startClose({ write: { kind: 'error', ms: this.lastValidPositionMs ?? resolvedPlan.resumeMs }, error })
       }
     }
   }
 
-  private load(plan:Plan) {
-    const generation=++this.loadId
-    const part=plan.parts?.[plan.index??0]
+  private loadPlan(plan:Plan) {
+    const loadGeneration=++this.loadGeneration
+    const selectedPart=plan.parts?.[plan.index??0]
     return this.options.engine.open({
       session:plan.session,path:plan.path,resumeMs:plan.resumeMs,
-      ...(part?.startMs ? {startMs:part.startMs} : {}),
-      ...(part?.endMs!=null?{endMs:part.endMs}:{})
-    },event=>{ if (generation===this.loadId) this.handleEvent(event) })
+      ...(selectedPart?.startMs ? {startMs:selectedPart.startMs} : {}),
+      ...(selectedPart?.endMs!=null?{endMs:selectedPart.endMs}:{})
+    },event=>{ if (loadGeneration===this.loadGeneration) this.handleEvent(event) })
   }
 
   /** Invalidate old callbacks before awaiting disposal. Core has already saved this anchor. */
-  private async changePart(index:number,offset:number) {
+  private async changePart(partIndex:number,offsetMs:number) {
     const plan=this.plan!
-    const part=plan.parts![index]
-    this.loadId++
-    this.clearTimer()
+    const nextPart=plan.parts![partIndex]
+    this.loadGeneration++
+    this.clearProgressTimer()
     this.setState('opening')
-    this.lastValidMs=undefined
-    this.engineSeq=0
-    plan.index=index
-    plan.path=part.path
-    plan.resumeMs=part.startMs+offset
+    this.lastValidPositionMs=undefined
+    this.engineSequence=0
+    plan.index=partIndex
+    plan.path=nextPart.path
+    plan.resumeMs=nextPart.startMs+offsetMs
     try {
-      const error=await this.releaseEngine()
-      if (error) throw error
+      const releaseFailure=await this.releaseEngine()
+      if (releaseFailure) throw releaseFailure
       if (this.closing || this.closed) return
-      if (!part.path || !this.options.makeEngine) throw Error('Next part unavailable')
+      if (!nextPart.path || !this.options.makeEngine) throw Error('Next part unavailable')
       this.options.engine=this.options.makeEngine()
       this.engineRelease=undefined
       await this.checkEngine()
-      if (!this.closing && !this.closed) await this.load(plan)
+      if (!this.closing && !this.closed) await this.loadPlan(plan)
     } catch(error) {
       if (!this.closing) this.startClose({write:{kind:'error',ms:plan.resumeMs},error})
     }
   }
 
   /** Forward a validated position in milliseconds to the selected engine. */
-  seek(ms: number): void {
-    if (!Number.isSafeInteger(ms) || ms < 0) throw Error('Invalid position')
+  seek(positionMs: number): void {
+    if (!Number.isSafeInteger(positionMs) || positionMs < 0) throw Error('Invalid position')
     if (this.closing || this.currentState === 'opening' || this.currentState === 'closed') return
     const plan=this.plan!
     if (plan.parts) {
-      for (const [i,p] of plan.parts.entries()) {
-        if (p.endMs===null && i<plan.parts.length-1) throw Error('Unknown part duration')
-        const duration=p.endMs===null?Infinity:p.endMs-p.startMs
-        if (ms<duration) {
-          if (i===plan.index) return this.options.engine.seek(p.startMs+ms)
-          const ok=this.options.library.report(plan.session,++this.coreSeq,'progress',ms,
-            plan.parts[plan.index!].binding,p.binding)
-          if (ok===false) throw Error('Stale plan')
-          void this.changePart(i,ms)
+      for (const [partIndex,candidatePart] of plan.parts.entries()) {
+        if (candidatePart.endMs===null && partIndex<plan.parts.length-1) throw Error('Unknown part duration')
+        const partDurationMs=candidatePart.endMs===null?Infinity:candidatePart.endMs-candidatePart.startMs
+        if (positionMs<partDurationMs) {
+          if (partIndex===plan.index) return this.options.engine.seek(candidatePart.startMs+positionMs)
+          // Persist the new anchor before loading another part so a failed load
+          // still resumes from the seek target, not from the previous checkpoint.
+          const accepted=this.options.library.report(plan.session,++this.coreSequence,'progress',positionMs,
+            plan.parts[plan.index!].binding,candidatePart.binding)
+          if (accepted===false) throw Error('Stale plan')
+          void this.changePart(partIndex,positionMs)
           return
         }
-        ms-=duration
+        positionMs-=partDurationMs
       }
       throw Error('Seek outside timeline')
     }
-    this.options.engine.seek(ms)
+    this.options.engine.seek(positionMs)
   }
 
   /** Ask the player to stop; the engine reports the resulting terminal fact. */
@@ -247,10 +249,10 @@ export class PlaybackController {
     if (this.closeTask) return this.closeTask
     this.disposed = true
     this.closing = true
-    this.clearTimer()
+    this.clearProgressTimer()
     this.cancelResolve?.('cancelled')
     // Abort any check wait immediately; late check results must not claim a session.
-    this.settle?.reject(Error('Playback disposed'))
+    this.pendingSettlement?.reject(Error('Playback disposed'))
     if (this.currentState !== 'closed') this.setState('closing')
     this.closeTask = (async () => {
       const disposeError = await this.releaseEngine()
@@ -263,20 +265,20 @@ export class PlaybackController {
 
   /** Run the adapter check while allowing explicit disposal to cancel the wait. */
   private async checkEngine(): Promise<void> {
-    const check = this.options.engine.check
-    if (!check) return
-    const run = (async () => {
+    const engineCheck = this.options.engine.check
+    if (!engineCheck) return
+    const checkTask = (async () => {
       if (this.disposed || this.closing) return { status: 'cancelled' as const }
       try {
-        await check.call(this.options.engine)
+        await engineCheck.call(this.options.engine)
         return { status: 'ok' as const }
       } catch (error) {
         return { status: 'error' as const, error }
       }
     })()
-    const outcome = await Promise.race([run, this.cancelled])
-    if (outcome === 'cancelled' || this.disposed) throw Error('Playback disposed')
-    if (outcome.status === 'error') throw outcome.error
+    const checkOutcome = await Promise.race([checkTask, this.cancelled])
+    if (checkOutcome === 'cancelled' || this.disposed) throw Error('Playback disposed')
+    if (checkOutcome.status === 'error') throw checkOutcome.error
   }
 
   /** Release the engine at most once across success, failure and explicit disposal. */
@@ -299,8 +301,8 @@ export class PlaybackController {
     // Filter by session and engine sequence before Core numbering, so stale
     // sessions and reordered duplicates cannot claim a new Core sequence.
     if (event.session !== this.plan.session) return
-    if (!Number.isSafeInteger(event.seq) || event.seq <= this.engineSeq) return
-    this.engineSeq = event.seq
+    if (!Number.isSafeInteger(event.seq) || event.seq <= this.engineSequence) return
+    this.engineSequence = event.seq
     switch (event.kind) {
       case 'ready':
         // Process/IPC ready handshake only; resume positioning is still pending.
@@ -313,7 +315,7 @@ export class PlaybackController {
         // Initialization samples before the resume handshake must not overwrite history.
         if (this.currentState === 'opening') return
         if (this.currentState !== 'playing' && this.currentState !== 'paused') return
-        this.lastValidMs = event.ms
+        this.lastValidPositionMs = event.ms
         // While paused, keep the latest fact but do not schedule periodic writes.
         if (this.currentState === 'playing') this.scheduleProgress()
         return
@@ -322,8 +324,8 @@ export class PlaybackController {
         if (!this.isPosition(event.ms)) return
         if (this.currentState === 'opening') return
         if (this.currentState !== 'playing' && this.currentState !== 'paused') return
-        this.lastValidMs = event.ms
-        this.clearTimer()
+        this.lastValidPositionMs = event.ms
+        this.clearProgressTimer()
         this.setState('paused')
         this.commit('paused', event.ms)
         return
@@ -338,76 +340,80 @@ export class PlaybackController {
 
   private handleTerminal(kind: 'ended' | 'stopped' | 'error', event: EngineEvent): void {
     const plan = this.plan!
-    const hasSample = this.lastValidMs !== undefined
+    const hasSample = this.lastValidPositionMs !== undefined
     let finalKind: EventKind = kind
-    let ms: number
-    let error: unknown
+    let filePositionMs: number
+    let terminalError: unknown
 
     if (kind === 'error') {
-      ms = hasSample ? this.lastValidMs! : plan.resumeMs
-      error = event.error ?? Error('Playback failed')
+      filePositionMs = hasSample ? this.lastValidPositionMs! : plan.resumeMs
+      terminalError = event.error ?? Error('Playback failed')
     } else if (kind === 'ended') {
       if (!hasSample) {
         // An EOF without a confirmed sample must not mark the item watched or clear its checkpoint.
         finalKind = 'error'
-        ms = plan.resumeMs
-        error = Error('Playback ended before a valid position')
+        filePositionMs = plan.resumeMs
+        terminalError = Error('Playback ended before a valid position')
       } else {
-        ms = this.isPosition(event.ms) ? event.ms : this.lastValidMs!
+        filePositionMs = this.isPosition(event.ms) ? event.ms : this.lastValidPositionMs!
       }
     } else {
       // A normal stop commits the final valid sample; before any sample it writes
       // back the previous checkpoint, never an initialization zero.
-      ms = hasSample ? (this.isPosition(event.ms) ? event.ms : this.lastValidMs!) : plan.resumeMs
+      filePositionMs = hasSample
+        ? (this.isPosition(event.ms) ? event.ms : this.lastValidPositionMs!) : plan.resumeMs
     }
     if (finalKind==='ended' && plan.parts && plan.index!+1<plan.parts.length) {
-      const result=this.write('ended',ms)
-      if (result.accepted) void this.changePart(plan.index!+1,0)
-      else this.startClose({error:result.error??Error('Unexpected part end')})
+      const writeResult=this.write('ended',filePositionMs)
+      if (writeResult.accepted) void this.changePart(plan.index!+1,0)
+      else this.startClose({error:writeResult.error??Error('Unexpected part end')})
       return
     }
-    this.startClose({ write: { kind: finalKind, ms }, error })
+    this.startClose({ write: { kind: finalKind, ms: filePositionMs }, error: terminalError })
   }
 
-  private startClose(outcome: { write?: { kind: EventKind; ms: number }; error?: unknown }): void {
+  private startClose(closeRequest: { write?: { kind: EventKind; ms: number }; error?: unknown }): void {
     if (this.closeTask) return
     this.closing = true
-    this.clearTimer()
+    this.clearProgressTimer()
     this.setState('closing')
-    this.closeTask = this.finish(outcome)
+    this.closeTask = this.finish(closeRequest)
   }
 
-  private async finish(outcome: { write?: { kind: EventKind; ms: number }; error?: unknown }): Promise<void> {
-    let error = outcome.error
-    if (outcome.write) {
-      const result = this.write(outcome.write.kind, outcome.write.ms)
-      if (result.error !== undefined) {
+  private async finish(closeRequest: { write?: { kind: EventKind; ms: number }; error?: unknown }): Promise<void> {
+    let terminalError = closeRequest.error
+    if (closeRequest.write) {
+      const writeResult = this.write(closeRequest.write.kind, closeRequest.write.ms)
+      if (writeResult.error !== undefined) {
         // A failed terminal write is reported and closed, never retried.
-        this.options.onError?.(result.error)
-        error = result.error
+        this.options.onError?.(writeResult.error)
+        terminalError = writeResult.error
       }
     }
     const disposeError = await this.releaseEngine()
     if (disposeError !== undefined) {
       this.options.onError?.(disposeError)
-      error = error ?? disposeError
+      terminalError = terminalError ?? disposeError
     }
     this.closed = true
     this.setState('closed')
-    if (error !== undefined) this.settle?.reject(error)
-    else this.settle?.resolve()
+    if (terminalError !== undefined) this.pendingSettlement?.reject(terminalError)
+    else this.pendingSettlement?.resolve()
   }
 
   /** Assigns the next Core sequence only after session and engine-sequence filtering. */
-  private write(kind: EventKind, ms: number): { accepted: boolean; error?: unknown } {
+  private write(eventKind: EventKind, filePositionMs: number): { accepted: boolean; error?: unknown } {
     if (!this.plan) return { accepted: false }
     try {
-      const part=this.plan.parts?.[this.plan.index??0]
-      const offset=ms-(part?.startMs??0)
-      if (offset<0 && kind!=='error') return {accepted:false,error:kind==='ended'?Error('Early EOF'):undefined}
-      const accepted = this.options.library.report(this.plan.session, ++this.coreSeq, kind,
-        Math.max(0,offset),part?.binding)
-      if (accepted===false && kind==='ended' && part?.endMs!=null)
+      const selectedPart=this.plan.parts?.[this.plan.index??0]
+      const partOffsetMs=filePositionMs-(selectedPart?.startMs??0)
+      // Offsets are binding-relative. Negative offsets are rejected except for
+      // terminal errors, which intentionally restore the saved checkpoint.
+      if (partOffsetMs<0 && eventKind!=='error')
+        return {accepted:false,error:eventKind==='ended'?Error('Early EOF'):undefined}
+      const accepted = this.options.library.report(this.plan.session, ++this.coreSequence, eventKind,
+        Math.max(0,partOffsetMs),selectedPart?.binding)
+      if (accepted===false && eventKind==='ended' && selectedPart?.endMs!=null)
         return {accepted:false,error:Error('Unexpected segment end')}
       this.lastCommitAt = this.now()
       // Core returning false means stale or duplicate: the event is never resent.
@@ -417,43 +423,43 @@ export class PlaybackController {
     }
   }
 
-  private commit(kind: 'progress' | 'paused', ms: number): void {
-    const result = this.write(kind, ms)
-    if (result.error === undefined) return
+  private commit(eventKind: 'progress' | 'paused', filePositionMs: number): void {
+    const writeResult = this.write(eventKind, filePositionMs)
+    if (writeResult.error === undefined) return
     // Persistence failure: surface it once and close; do not retry the write.
-    this.options.onError?.(result.error)
-    this.startClose({ error: result.error })
+    this.options.onError?.(writeResult.error)
+    this.startClose({ error: writeResult.error })
   }
 
   private scheduleProgress(): void {
-    if (this.timer) return
+    if (this.progressTimer) return
     const elapsed = this.now() - this.lastCommitAt
     if (elapsed >= this.interval) {
-      this.commit('progress', this.lastValidMs!)
+      this.commit('progress', this.lastValidPositionMs!)
       return
     }
-    this.timer = setTimeout(() => {
-      this.timer = undefined
-      if (this.closing || this.currentState !== 'playing' || this.lastValidMs === undefined) return
-      this.commit('progress', this.lastValidMs)
+    this.progressTimer = setTimeout(() => {
+      this.progressTimer = undefined
+      if (this.closing || this.currentState !== 'playing' || this.lastValidPositionMs === undefined) return
+      this.commit('progress', this.lastValidPositionMs)
     }, this.interval - elapsed)
   }
 
-  private clearTimer(): void {
-    if (!this.timer) return
-    clearTimeout(this.timer)
-    this.timer = undefined
+  private clearProgressTimer(): void {
+    if (!this.progressTimer) return
+    clearTimeout(this.progressTimer)
+    this.progressTimer = undefined
   }
 
-  private isPosition(ms: number | undefined): ms is number {
-    return ms !== undefined && Number.isSafeInteger(ms) && ms >= 0
+  private isPosition(positionMs: number | undefined): positionMs is number {
+    return positionMs !== undefined && Number.isSafeInteger(positionMs) && positionMs >= 0
   }
 
-  private setState(next: PlaybackState): void {
-    if (this.currentState === next) return
-    this.currentState = next
+  private setState(nextState: PlaybackState): void {
+    if (this.currentState === nextState) return
+    this.currentState = nextState
     try {
-      this.options.onStateChange?.(next)
+      this.options.onStateChange?.(nextState)
     } catch (error) {
       this.options.onError?.(error)
     }

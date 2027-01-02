@@ -5,13 +5,13 @@ import { repairTitle } from './recognition.ts'
 import { readDirectory, recognize } from './source.ts'
 
 // Tests can substitute a reader to control failure and cancellation timing.
-type Options = { signal?: AbortSignal, read?: typeof readDirectory }
+type ScanOptions = { signal?: AbortSignal, read?: typeof readDirectory }
 
 // Keep writes synchronous. An async callback would let COMMIT run before its work finishes.
-function transaction(db: DatabaseSync, write: () => void) {
+function runTransaction(db: DatabaseSync, writeChanges: () => void) {
   db.exec('BEGIN IMMEDIATE')
   try {
-    write()
+    writeChanges()
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -20,117 +20,119 @@ function transaction(db: DatabaseSync, write: () => void) {
 }
 
 /** Return the scan ID after committing each successfully read directory independently. */
-export async function scan(db: DatabaseSync, source: string, options: Options = {}) {
-  const root = db.prepare('SELECT root FROM sources WHERE id=?').get(source)?.root
-  if (typeof root !== 'string') throw Error('Unknown source')
-  const id = randomUUID()
-  const finish = db.prepare('UPDATE scans SET state=?,finished=CURRENT_TIMESTAMP WHERE id=?')
+export async function scan(db: DatabaseSync, source: string, scanOptions: ScanOptions = {}) {
+  const sourceRoot = db.prepare('SELECT root FROM sources WHERE id=?').get(source)?.root
+  if (typeof sourceRoot !== 'string') throw Error('Unknown source')
+  const scanId = randomUUID()
+  const finishScan = db.prepare('UPDATE scans SET state=?,finished=CURRENT_TIMESTAMP WHERE id=?')
   // Check the previous owner and claim the source under the same write lock.
-  transaction(db, () => {
-    const previous = db.prepare("SELECT id,pid FROM scans WHERE source=? AND state='running'").get(source)
-    if (previous) {
+  runTransaction(db, () => {
+    const previousScan = db.prepare("SELECT id,pid FROM scans WHERE source=? AND state='running'").get(source)
+    if (previousScan) {
       try {
         // Signal zero checks a local PID without terminating it. Only ESRCH confirms
         // the process is gone. Access errors and reused PIDs block takeover.
-        process.kill(Number(previous.pid), 0)
+        process.kill(Number(previousScan.pid), 0)
         throw Error('Scan already running')
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
-        finish.run('interrupted', previous.id)
+        finishScan.run('interrupted', previousScan.id)
       }
     }
-    db.prepare("INSERT INTO scans(id,source,state,pid) VALUES(?,?,'running',?)").run(id,source,process.pid)
+    db.prepare("INSERT INTO scans(id,source,state,pid) VALUES(?,?,'running',?)").run(scanId,source,process.pid)
   })
 
   // Paths are relative to the source. The empty path starts traversal at its root.
-  const pending = ['']
+  const pendingDirectories = ['']
   // Compare only immediate children of a successfully enumerated parent.
-  const children = db.prepare('SELECT path FROM folders WHERE source=? AND parent=?')
-  const remember = db.prepare('INSERT OR IGNORE INTO folders VALUES(?,?,?)')
-  const missingTree = db.prepare("UPDATE locations SET state='missing' WHERE source=? AND instr(path,?)=1")
-  let state = 'complete'
-  const coverage = db.prepare('INSERT INTO coverage VALUES(?,?,?)')
+  const recordedChildren = db.prepare('SELECT path FROM folders WHERE source=? AND parent=?')
+  const rememberDirectory = db.prepare('INSERT OR IGNORE INTO folders VALUES(?,?,?)')
+  const markMissingSubtree = db.prepare("UPDATE locations SET state='missing' WHERE source=? AND instr(path,?)=1")
+  let scanState = 'complete'
+  const recordCoverage = db.prepare('INSERT INTO coverage VALUES(?,?,?)')
   // Prepare once per scan to avoid recompiling SQL for each video.
-  const lookup = db.prepare('SELECT asset,bytes,observed modified FROM locations JOIN assets ON assets.id=asset WHERE source=? AND path=?')
-  const cached=db.prepare('SELECT id,parsed FROM evidence WHERE source=? AND path=? AND asset=? AND parsed IS NOT NULL')
-  const save = db.prepare(`INSERT INTO locations VALUES(?,?,?,?,'available',?,?)
+  const lookupLocation = db.prepare('SELECT asset,bytes,observed modified FROM locations JOIN assets ON assets.id=asset WHERE source=? AND path=?')
+  const cachedEvidence=db.prepare('SELECT id,parsed FROM evidence WHERE source=? AND path=? AND asset=? AND parsed IS NOT NULL')
+  const saveLocation = db.prepare(`INSERT INTO locations VALUES(?,?,?,?,'available',?,?)
     ON CONFLICT(source,path) DO UPDATE SET asset=excluded.asset,state='available',seen=excluded.seen,observed=excluded.observed`)
-  const item = db.prepare('INSERT INTO items(id,title,episode,recognition) VALUES(?,?,?,?)')
-  const asset = db.prepare('INSERT INTO assets VALUES(?,?,?)')
-  const bind = db.prepare('INSERT INTO bindings(item,asset) VALUES(?,?)')
+  const insertItem = db.prepare('INSERT INTO items(id,title,episode,recognition) VALUES(?,?,?,?)')
+  const insertAsset = db.prepare('INSERT INTO assets VALUES(?,?,?)')
+  const bindItemToAsset = db.prepare('INSERT INTO bindings(item,asset) VALUES(?,?)')
   try {
-    while (pending.length) {
-      if (options.signal?.aborted) { state = 'cancelled'; break }
-      const parent = pending.pop()!
+    while (pendingDirectories.length) {
+      if (scanOptions.signal?.aborted) { scanState = 'cancelled'; break }
+      const parentPath = pendingDirectories.pop()!
       let entries
       try {
         // Keep filesystem waits outside the transaction so other sources can make progress.
-        entries = await (options.read ?? readDirectory)(join(root,parent))
+        entries = await (scanOptions.read ?? readDirectory)(join(sourceRoot,parentPath))
       } catch (error) {
         // A failed read cannot establish deletion. Root errors affect the entire source,
         // while an unreadable child leaves its siblings scannable.
-        const code = (error as NodeJS.ErrnoException).code ?? 'IO_ERROR'
-        state = parent ? 'partial' : 'offline'
-        transaction(db, () => {
-          coverage.run(id,parent || '.',code)
-          const prefix = parent + sep
-          if (parent) db.prepare(`UPDATE locations SET state='unavailable'
-            WHERE source=? AND instr(path,?)=1 AND state!='missing'`).run(source,prefix)
+        const errorCode = (error as NodeJS.ErrnoException).code ?? 'IO_ERROR'
+        scanState = parentPath ? 'partial' : 'offline'
+        runTransaction(db, () => {
+          recordCoverage.run(scanId,parentPath || '.',errorCode)
+          const subtreePrefix = parentPath + sep
+          if (parentPath) db.prepare(`UPDATE locations SET state='unavailable'
+            WHERE source=? AND instr(path,?)=1 AND state!='missing'`).run(source,subtreePrefix)
         })
         continue
       }
       // Cancellation can arrive while awaiting I/O. Discard that listing before writing anything.
-      if (options.signal?.aborted) { state = 'cancelled'; break }
+      if (scanOptions.signal?.aborted) { scanState = 'cancelled'; break }
       const { directories, videos } = entries
-      transaction(db, () => {
-        const names = new Set(directories)
-        for (const row of children.all(source,parent)) {
-          const path = String(row.path)
+      runTransaction(db, () => {
+        const childDirectoryNames = new Set(directories)
+        for (const childRow of recordedChildren.all(source,parentPath)) {
+          const childPath = String(childRow.path)
           // Include the separator so a missing Show directory cannot match Show2.
-          if (!names.has(basename(path))) missingTree.run(source,path + sep)
+          if (!childDirectoryNames.has(basename(childPath))) markMissingSubtree.run(source,childPath + sep)
         }
-        for (const name of directories) remember.run(source,parent,join(parent,name))
-        for (const video of videos) {
-          const path = join(parent,video.name)
-          const old = lookup.get(source,path)
-          let assetId = old?.asset
+        for (const childDirectoryName of directories)
+          rememberDirectory.run(source,parentPath,join(parentPath,childDirectoryName))
+        for (const videoEntry of videos) {
+          const relativePath = join(parentPath,videoEntry.name)
+          const previousLocation = lookupLocation.get(source,relativePath)
+          let assetId = previousLocation?.asset
           // Changed files get fresh identities until content verification is available.
           // A same-size replacement with a preserved timestamp escapes this heuristic.
-          if (!old || old.bytes !== video.bytes || old.modified !== video.modified) {
+          if (!previousLocation || previousLocation.bytes !== videoEntry.bytes ||
+              previousLocation.modified !== videoEntry.modified) {
             assetId = randomUUID()
             const itemId = randomUUID()
-            const match = recognize(video.name)
-            item.run(itemId,match.title,match.number,match.state)
-            asset.run(assetId,video.bytes,video.modified)
-            bind.run(itemId,assetId)
-          } else if (/^(?:\[[^\]]+\])?[\s._(-]*\d+\p{L}/u.test(video.name)) {
-            const evidence=cached.get(source,path,old.asset)
-            if (evidence) repairTitle(db,String(evidence.id),video.name,String(evidence.parsed))
+            const recognized = recognize(videoEntry.name)
+            insertItem.run(itemId,recognized.title,recognized.number,recognized.state)
+            insertAsset.run(assetId,videoEntry.bytes,videoEntry.modified)
+            bindItemToAsset.run(itemId,assetId)
+          } else if (/^(?:\[[^\]]+\])?[\s._(-]*\d+\p{L}/u.test(videoEntry.name)) {
+            const cachedParse=cachedEvidence.get(source,relativePath,previousLocation.asset)
+            if (cachedParse) repairTitle(db,String(cachedParse.id),videoEntry.name,String(cachedParse.parsed))
           }
           // Refresh seen even for unchanged files so the absence check below keeps them available.
-          save.run(source,path,parent,assetId!,id,video.modified)
+          saveLocation.run(source,relativePath,parentPath,assetId!,scanId,videoEntry.modified)
         }
         // Only this directory has been fully read. Pending children still have earlier scan IDs.
         db.prepare("UPDATE locations SET state='missing' WHERE source=? AND parent=? AND seen<>?")
-          .run(source,parent,id)
+          .run(source,parentPath,scanId)
         // Publish coverage and counters atomically with the rows they describe.
-        coverage.run(id,parent || '.','ok')
+        recordCoverage.run(scanId,parentPath || '.','ok')
         db.prepare("UPDATE scans SET directories=directories+1,videos=videos+? WHERE id=?")
-          .run(videos.length,id)
+          .run(videos.length,scanId)
         db.prepare("UPDATE sources SET state='online' WHERE id=?").run(source)
       })
-      for (const name of directories) pending.push(join(parent,name))
+      for (const childDirectoryName of directories)
+        pendingDirectories.push(join(parentPath,childDirectoryName))
     }
-    return id
+    return scanId
   } catch (error) {
-    state = 'failed'
+    scanState = 'failed'
     throw error
   } finally {
     // Release the active scan slot on completion, cancellation, or a thrown error.
-    transaction(db, () => {
-      if (state === 'offline') db.prepare("UPDATE sources SET state='offline' WHERE id=?").run(source)
-      finish.run(state,id)
+    runTransaction(db, () => {
+      if (scanState === 'offline') db.prepare("UPDATE sources SET state='offline' WHERE id=?").run(source)
+      finishScan.run(scanState,scanId)
     })
   }
 }
-

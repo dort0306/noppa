@@ -163,46 +163,53 @@ export const steps = [
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */
-export function atomic<T>(db: DatabaseSync, fn: () => T): T {
+export function atomic<T>(db: DatabaseSync, transactionBody: () => T): T {
   db.exec('BEGIN IMMEDIATE')
   try {
-    const result = fn()
+    const transactionResult = transactionBody()
     db.exec('COMMIT')
-    return result
-  } catch (error) {
+    return transactionResult
+  } catch (transactionError) {
     db.exec('ROLLBACK')
-    throw error
+    throw transactionError
   }
 }
 
-function signature(db: DatabaseSync) {
+function schemaSignature(db: DatabaseSync) {
   return JSON.stringify(db.prepare(`SELECT name,replace(sql,char(13),'') AS sql FROM sqlite_master
     WHERE name NOT LIKE 'sqlite_%' ORDER BY name`).all())
 }
 
 // Build reference schemas once, without reading or modifying any user rows.
-const signatures = (() => {
-  const db = new DatabaseSync(':memory:')
+const referenceSignatures = (() => {
+  const referenceDatabase = new DatabaseSync(':memory:')
   try {
-    return [signature(db), ...steps.map(sql => { db.exec(sql); return signature(db) })]
-  } finally { db.close() }
+    return [schemaSignature(referenceDatabase), ...steps.map(migrationSql => {
+      referenceDatabase.exec(migrationSql)
+      return schemaSignature(referenceDatabase)
+    })]
+  } finally { referenceDatabase.close() }
 })()
 
 export function migrate(db: DatabaseSync) {
   for (;;) {
-    const done = atomic(db, () => {
+    const databaseIsCurrent = atomic(db, () => {
       const version = Number(db.prepare('PRAGMA user_version').get()!.user_version)
-      if (signature(db) !== signatures[version]) throw Error('Unsupported database')
+      // Comparing the complete DDL, not only user_version, rejects a foreign
+      // database that happens to use the same version number.
+      if (schemaSignature(db) !== referenceSignatures[version]) throw Error('Unsupported database')
       if (version === steps.length) return true
       db.exec(steps[version])
-      if (signature(db) !== signatures[version+1] || db.prepare('PRAGMA foreign_key_check').get()
+      // Each migration and its integrity checks share one transaction, so a
+      // failed version is rolled back rather than left half-applied.
+      if (schemaSignature(db) !== referenceSignatures[version+1] || db.prepare('PRAGMA foreign_key_check').get()
           || db.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') {
         throw Error('Invalid migration')
       }
       db.exec('PRAGMA user_version=' + (version+1))
       return false
     })
-    if (done) break
+    if (databaseIsCurrent) break
   }
   if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') db.exec('PRAGMA journal_mode=WAL')
 }

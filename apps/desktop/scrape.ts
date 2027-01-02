@@ -27,15 +27,15 @@ export function metadata(row:{id:string,title:string,work:string|null,workTitle:
       child.setAttribute('aria-pressed',String(child.id===intro.provider+'Rating'))
     displayPoster(intro.poster || profile.poster)
   }
-  for (const p of profile.rows) {
+  for (const profileEntry of profile.rows) {
     const badge=document.createElement('button')
-    badge.id=p.provider+'Rating'
-    badge.textContent=names[p.provider]+(p.score ? '  ★ '+p.score.toFixed(1) : ' · 暂无评分')
-    badge.title='查看 '+p.title+' · '+p.external+(p.votes ? ' · '+p.votes+' 人评分':'')
-    badge.onclick=()=>show(p)
+    badge.id=profileEntry.provider+'Rating'
+    badge.textContent=names[profileEntry.provider]+(profileEntry.score ? '  ★ '+profileEntry.score.toFixed(1) : ' · 暂无评分')
+    badge.title='查看 '+profileEntry.title+' · '+profileEntry.external+(profileEntry.votes ? ' · '+profileEntry.votes+' 人评分':'')
+    badge.onclick=()=>show(profileEntry)
     ratings.append(badge)
   }
-  const intro=profile.rows.find(p=>p.overview) || profile.rows[0]
+  const intro=profile.rows.find(profileEntry=>profileEntry.overview) || profile.rows[0]
   get('overview').hidden=!intro
   if (intro) show(intro)
   else displayPoster(null)
@@ -46,15 +46,15 @@ export function metadata(row:{id:string,title:string,work:string|null,workTitle:
   button('scrape').disabled=!sources.length
   button('scrape').onclick=()=>{
     const source=get('librarySource') as HTMLSelectElement
-    source.replaceChildren(...sources.map(s=>new Option(s.name+' · '+s.id.slice(0,6),s.id)))
-    if (pending && sources.some(s=>s.id===pending.source)) {
+    source.replaceChildren(...sources.map(sourceEntry=>new Option(sourceEntry.name+' · '+sourceEntry.id.slice(0,6),sourceEntry.id)))
+    if (pending && sources.some(sourceEntry=>sourceEntry.id===pending.source)) {
       source.value=pending.source
       field('provider').value=pending.provider
     }
     const results=get('candidates'),message=get('message')
     const selected=()=>sources[source.selectedIndex]
     const provider=()=>field('provider').value as Provider
-    const prior=()=>profile.rows.find(p=>p.provider===provider())
+    const prior=()=>profile.rows.find(profileEntry=>profileEntry.provider===provider())
     const allowed=()=>selected().grants.includes(provider())
     field('localTitle').value=row.title || ''
     button('unlockTitle').hidden=!details.titleLocked
@@ -73,8 +73,11 @@ export function metadata(row:{id:string,title:string,work:string|null,workTitle:
     async function run<T>(action:string,extra:object,done:(result:T)=>Promise<void>|void) {
       const form=get('scrapeForm') as HTMLFieldSetElement
       if (form.disabled) return
+      // Lock the form and suppress Escape while a mutation is in flight so the user
+      // cannot submit another action or dismiss the dialog mid-request; always
+      // release the lock in finally.
       form.disabled=button('dismiss').disabled=button('keepLocal').disabled=true
-      dialog.oncancel=e=>e.preventDefault()
+      dialog.oncancel=event=>event.preventDefault()
       message.textContent=action==='apply'?'正在下载资料和图片…':'正在处理…'
       try {
         const response=await fetch('scrape',{method:'POST',body:JSON.stringify({
@@ -107,8 +110,8 @@ export function metadata(row:{id:string,title:string,work:string|null,workTitle:
     button('grant').onclick=()=>{
       const enable=!allowed()
       void run('grant',{enable},()=>{
-        const s=selected()
-        s.grants=enable?[...s.grants,provider()]:s.grants.filter(g=>g!==provider())
+        const sourceEntry=selected()
+        sourceEntry.grants=enable?[...sourceEntry.grants,provider()]:sourceEntry.grants.filter(grant=>grant!==provider())
         reset()
       })
     }
@@ -145,7 +148,7 @@ export function metadata(row:{id:string,title:string,work:string|null,workTitle:
     for (const id of ['librarySource','provider','category','language','queryTitle']) get(id).oninput=reset
     button('find').onclick=()=>find(false)
     button('reload').onclick=()=>find(true)
-    field('queryTitle').onkeydown=e=>{if (e.key==='Enter' && !e.isComposing) find(false)}
+    field('queryTitle').onkeydown=event=>{if (event.key==='Enter' && !event.isComposing) find(false)}
     reset()
     if (pending && !details.localOnly && pending.source===source.value) {
       message.textContent=pending.reason

@@ -109,8 +109,8 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
   const ackTimeoutMs = options.ackTimeoutMs ?? NATIVE_TIMEOUTS.ackMs
   const exitTimeoutMs = options.exitTimeoutMs ?? NATIVE_TIMEOUTS.exitMs
   const stopTerminalMs = options.stopTerminalMs ?? NATIVE_TIMEOUTS.stopTerminalMs
-  let child: ChildProcessWithoutNullStreams | undefined
-  let framer: LineFramer | undefined
+  let hostProcess: ChildProcessWithoutNullStreams | undefined
+  let lineFramer: LineFramer | undefined
   let ready = false
   let hostClosed = false
   let disposed = false
@@ -124,7 +124,7 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
   let protocolBroken = false
   let onEvent: ((event: EngineEvent) => void) | undefined
   let requestCounter = 0
-  let sigint: (() => void) | undefined
+  let sigintHandler: (() => void) | undefined
   let exitPromise: Promise<void> | undefined
   let resolveExit: (() => void) | undefined
   let stopTimer: NodeJS.Timeout | undefined
@@ -133,14 +133,16 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
     reject: (error: unknown) => void
     timer: NodeJS.Timeout
   } | undefined
-  const pending = new Map<string, PendingCommand>()
+  // In-flight commands stay correlated by requestId until their ack arrives or
+  // their timeout fires; rejecting the map on failure prevents waiting forever.
+  const pendingCommands = new Map<string, PendingCommand>()
 
   const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
 
   function rejectPending(error: unknown): void {
-    for (const [id, command] of pending) {
+    for (const [id, command] of pendingCommands) {
       clearTimeout(command.timer)
-      pending.delete(id)
+      pendingCommands.delete(id)
       command.reject(error)
     }
   }
@@ -152,20 +154,20 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
   }
 
   function killHost(): void {
-    const proc = child
-    if (proc && proc.exitCode === null && !hostClosed) {
-      try { proc.kill() } catch { /* the process may already be gone */ }
+    const activeHost = hostProcess
+    if (activeHost && activeHost.exitCode === null && !hostClosed) {
+      try { activeHost.kill() } catch { /* the process may already be gone */ }
     }
   }
 
   function failHandshake(error: Error): void {
-    const waiter = readyWaiter
-    if (!waiter) return
+    const handshakeWaiter = readyWaiter
+    if (!handshakeWaiter) return
     readyWaiter = undefined
-    clearTimeout(waiter.timer)
+    clearTimeout(handshakeWaiter.timer)
     // A failed check must not leave the host it created behind.
     killHost()
-    waiter.reject(error)
+    handshakeWaiter.reject(error)
   }
 
   function failSession(error: unknown): void {
@@ -173,7 +175,7 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
     clearStopTimer()
     terminal = true
     rejectPending(error)
-    try { child?.stdin.end() } catch { /* stdin may already be closed */ }
+    try { hostProcess?.stdin.end() } catch { /* stdin may already be closed */ }
     onEvent?.({
       session,
       seq: ++lastSeq,
@@ -185,6 +187,8 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
   function protocolFailure(error: Error): void {
     if (protocolBroken || disposed) return
     protocolBroken = true
+    // Before a session exists, only check() is waiting; otherwise the failure
+    // belongs to the active session and must surface as its error fact.
     if (!session) {
       failHandshake(error)
       return
@@ -196,6 +200,8 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
     hostClosed = true
     clearStopTimer()
     if (readyWaiter) failHandshake(Error('Native host exited before ready'))
+    // A normal end fact has already set terminal, so only an exit without one
+    // becomes an error for the active session.
     if (active && !terminal && !disposed) {
       failSession(Error(`Native host exited without terminal fact (${code ?? signal ?? 'unknown'})`))
     }
@@ -203,37 +209,37 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
     resolveExit = undefined
   }
 
-  function handleMessage(raw: string): void {
+  function handleMessage(rawMessage: string): void {
     if (disposed || protocolBroken) return
-    let parsed: unknown
-    try { parsed = JSON.parse(raw) } catch { protocolFailure(Error('Native protocol invalid JSON')); return }
-    if (!isRecord(parsed) || parsed.v !== NATIVE_PROTOCOL_VERSION ||
-        !isNonEmptyString(parsed.type)) {
+    let message: unknown
+    try { message = JSON.parse(rawMessage) } catch { protocolFailure(Error('Native protocol invalid JSON')); return }
+    if (!isRecord(message) || message.v !== NATIVE_PROTOCOL_VERSION ||
+        !isNonEmptyString(message.type)) {
       protocolFailure(Error('Native protocol invalid envelope'))
       return
     }
-    switch (parsed.type) {
+    switch (message.type) {
       case 'ready': {
         if (ready) return
         if (!readyWaiter) { protocolFailure(Error('Native protocol unexpected ready')); return }
         ready = true
-        const waiter = readyWaiter
+        const handshakeWaiter = readyWaiter
         readyWaiter = undefined
-        clearTimeout(waiter.timer)
-        waiter.resolve()
+        clearTimeout(handshakeWaiter.timer)
+        handshakeWaiter.resolve()
         return
       }
       case 'ack': {
-        if (!isNonEmptyString(parsed.requestId) || typeof parsed.ok !== 'boolean') {
+        if (!isNonEmptyString(message.requestId) || typeof message.ok !== 'boolean') {
           protocolFailure(Error('Native protocol invalid ack'))
           return
         }
-        const command = pending.get(parsed.requestId)
+        const command = pendingCommands.get(message.requestId)
         // Late, duplicate and unknown acknowledgements are harmless and dropped.
         if (!command) return
         clearTimeout(command.timer)
-        pending.delete(parsed.requestId)
-        if (parsed.ok) command.resolve()
+        pendingCommands.delete(message.requestId)
+        if (message.ok) command.resolve()
         else command.reject(Error(`Native command failed: ${command.kind}`))
         return
       }
@@ -241,41 +247,41 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
       case 'progress':
       case 'paused':
       case 'end': {
-        if (!isNonEmptyString(parsed.session) || !isNonEmptyString(parsed.loadId) ||
-            !isPositiveSequence(parsed.seq) || !isPosition(parsed.positionMs)) {
+        if (!isNonEmptyString(message.session) || !isNonEmptyString(message.loadId) ||
+            !isPositiveSequence(message.seq) || !isPosition(message.positionMs)) {
           protocolFailure(Error('Native protocol invalid fact'))
           return
         }
-        if (parsed.type === 'end' &&
-            !['eof', 'stop', 'error'].includes(String(parsed.reason))) {
+        if (message.type === 'end' &&
+            !['eof', 'stop', 'error'].includes(String(message.reason))) {
           protocolFailure(Error('Native protocol invalid end reason'))
           return
         }
         // Bind facts to the load context that produced them before filtering.
-        if (!active || parsed.session !== session || parsed.loadId !== loadId) return
+        if (!active || message.session !== session || message.loadId !== loadId) return
         // Older/repeated facts cannot rewind or duplicate a host sequence.
-        if (parsed.seq <= lastSeq) return
+        if (message.seq <= lastSeq) return
         if (terminal) return
-        lastSeq = parsed.seq
-        const ms = parsed.positionMs
-        if (parsed.type === 'started') {
-          onEvent?.({ session, seq: parsed.seq, kind: 'started', ms })
-        } else if (parsed.type === 'progress') {
-          onEvent?.({ session, seq: parsed.seq, kind: 'progress', ms })
-        } else if (parsed.type === 'paused') {
-          onEvent?.({ session, seq: parsed.seq, kind: 'paused', ms })
+        lastSeq = message.seq
+        const ms = message.positionMs
+        if (message.type === 'started') {
+          onEvent?.({ session, seq: message.seq, kind: 'started', ms })
+        } else if (message.type === 'progress') {
+          onEvent?.({ session, seq: message.seq, kind: 'progress', ms })
+        } else if (message.type === 'paused') {
+          onEvent?.({ session, seq: message.seq, kind: 'paused', ms })
         } else {
           terminal = true
           clearStopTimer()
-          if (parsed.reason === 'eof') {
-            onEvent?.({ session, seq: parsed.seq, kind: 'ended', ms })
-          } else if (parsed.reason === 'stop') {
-            onEvent?.({ session, seq: parsed.seq, kind: 'stopped', ms })
+          if (message.reason === 'eof') {
+            onEvent?.({ session, seq: message.seq, kind: 'ended', ms })
+          } else if (message.reason === 'stop') {
+            onEvent?.({ session, seq: message.seq, kind: 'stopped', ms })
           } else {
-            const message = typeof parsed.error === 'string' && parsed.error
-              ? parsed.error : 'Native playback failed'
+            const errorMessage = typeof message.error === 'string' && message.error
+              ? message.error : 'Native playback failed'
             onEvent?.({
-              session, seq: parsed.seq, kind: 'error', ms, error: Error(message),
+              session, seq: message.seq, kind: 'error', ms, error: Error(errorMessage),
             })
           }
         }
@@ -287,26 +293,26 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
   }
 
   function sendCommand(type: 'open' | 'seek' | 'stop', payload: ProtocolMessage): Promise<void> {
-    if (!child || !child.stdin.writable || disposed || hostClosed) {
+    if (!hostProcess || !hostProcess.stdin.writable || disposed || hostClosed) {
       return Promise.reject(Error('Native host unavailable'))
     }
     const requestId = `r${++requestCounter}`
     return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (!pending.delete(requestId)) return
+      const ackTimer = setTimeout(() => {
+        if (!pendingCommands.delete(requestId)) return
         reject(Error(`Native command timed out: ${type}`))
       }, ackTimeoutMs)
-      pending.set(requestId, { resolve, reject, timer, kind: type })
+      pendingCommands.set(requestId, { resolve, reject, timer: ackTimer, kind: type })
       const line = JSON.stringify({
         v: NATIVE_PROTOCOL_VERSION, type, requestId, ...payload,
       }) + '\n'
       try {
-        child!.stdin.write(line, 'utf8', error => {
+        hostProcess!.stdin.write(line, 'utf8', error => {
           if (error) protocolFailure(error)
         })
       } catch (error) {
-        clearTimeout(timer)
-        pending.delete(requestId)
+        clearTimeout(ackTimer)
+        pendingCommands.delete(requestId)
         reject(error)
       }
     })
@@ -314,15 +320,15 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
 
   async function check(): Promise<void> {
     if (disposed) throw Error('Player engine disposed')
-    if (ready && child && !hostClosed) return
-    if (child) throw Error('Native host is not available')
-    const command = options.command ?? process.env.NOPPA_NATIVE_HOST ??
+    if (ready && hostProcess && !hostClosed) return
+    if (hostProcess) throw Error('Native host is not available')
+    const hostCommand = options.command ?? process.env.NOPPA_NATIVE_HOST ??
       fileURLToPath(new URL('../../.temp/native/native-lab.exe', import.meta.url))
-    const args = options.args ?? ['--bridge']
-    let proc: ChildProcessWithoutNullStreams
+    const hostArgs = options.args ?? ['--bridge']
+    let spawnedHost: ChildProcessWithoutNullStreams
     try {
       // The trusted host is launched directly without a shell or command text.
-      proc = spawn(command, args, {
+      spawnedHost = spawn(hostCommand, hostArgs, {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         shell: false,
@@ -332,17 +338,17 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
     } catch (error) {
       throw error
     }
-    child = proc
-    framer = new LineFramer()
+    hostProcess = spawnedHost
+    lineFramer = new LineFramer()
     exitPromise = new Promise<void>(resolve => { resolveExit = resolve })
-    proc.on('error', error => {
+    spawnedHost.on('error', error => {
       if (readyWaiter) failHandshake(error)
       else if (active && !terminal && !disposed) failSession(error)
     })
     // Diagnostics are discarded by default. In test observation mode only the
     // host's sanitized "observe " lines are forwarded to the CLI stderr tap.
     if (process.env.NOPPA_OBSERVE === '1') {
-      const hostDiagnostics = createInterface({ input: proc.stderr })
+      const hostDiagnostics = createInterface({ input: spawnedHost.stderr })
       hostDiagnostics.on('line', line => {
         if (!line.startsWith('observe ')) return
         try {
@@ -352,16 +358,16 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
         }
       })
     } else {
-      proc.stderr.resume()
+      spawnedHost.stderr.resume()
     }
-    proc.on('close', (code, signal) => handleHostClose(code, signal))
-    proc.stdin.on('error', error => {
+    spawnedHost.on('close', (code, signal) => handleHostClose(code, signal))
+    spawnedHost.stdin.on('error', error => {
       if (!disposed) protocolFailure(error)
     })
-    proc.stdout.on('data', (chunk: Buffer) => {
+    spawnedHost.stdout.on('data', (chunk: Buffer) => {
       if (disposed || protocolBroken) return
       try {
-        for (const line of framer!.feed(chunk)) {
+        for (const line of lineFramer!.feed(chunk)) {
           if (protocolBroken) break
           handleMessage(line)
         }
@@ -369,9 +375,9 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
         protocolFailure(error instanceof Error ? error : Error(String(error)))
       }
     })
-    proc.stdout.on('end', () => {
+    spawnedHost.stdout.on('end', () => {
       if (disposed) return
-      try { framer?.end() } catch (error) {
+      try { lineFramer?.end() } catch (error) {
         protocolFailure(error instanceof Error ? error : Error(String(error)))
         return
       }
@@ -382,10 +388,10 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
       }
     })
     return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const handshakeTimer = setTimeout(() => {
         failHandshake(Error('Native host handshake timed out'))
       }, handshakeTimeoutMs)
-      readyWaiter = { resolve, reject, timer }
+      readyWaiter = { resolve, reject, timer: handshakeTimer }
     })
   }
 
@@ -407,7 +413,7 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
     check,
     async open(request: EngineOpenRequest, events: (event: EngineEvent) => void) {
       if (disposed) throw Error('Player engine disposed')
-      if (!ready || !child || hostClosed) throw Error('Native host not ready')
+      if (!ready || !hostProcess || hostClosed) throw Error('Native host not ready')
       session = request.session
       // Every open gets a fresh load id so late facts from an old load are dropped.
       loadId = randomUUID()
@@ -418,9 +424,9 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
       protocolBroken = false
       clearStopTimer()
       onEvent = events
-      if (!sigint) {
-        sigint = () => { requestStop() }
-        process.on('SIGINT', sigint)
+      if (!sigintHandler) {
+        sigintHandler = () => { requestStop() }
+        process.on('SIGINT', sigintHandler)
       }
       try {
         await sendCommand('open', {
@@ -430,9 +436,9 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
         throw error
       }
     },
-    seek(ms: number) {
-      if (disposed || !active || terminal || !Number.isSafeInteger(ms) || ms < 0) return
-      void sendCommand('seek', { ms }).catch(error => {
+    seek(positionMs: number) {
+      if (disposed || !active || terminal || !Number.isSafeInteger(positionMs) || positionMs < 0) return
+      void sendCommand('seek', { ms: positionMs }).catch(error => {
         if (!disposed && !terminal) failSession(error)
       })
     },
@@ -441,32 +447,32 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
       if (disposing) return disposing
       disposed = true
       clearStopTimer()
-      if (sigint) {
-        process.off('SIGINT', sigint)
-        sigint = undefined
+      if (sigintHandler) {
+        process.off('SIGINT', sigintHandler)
+        sigintHandler = undefined
       }
       rejectPending(Error('Playback disposed'))
-      const proc = child
-      if (proc) {
+      const activeHost = hostProcess
+      if (activeHost) {
         // Parent EOF is a stop request for the host; wait briefly for a clean exit.
-        try { proc.stdin.end() } catch { /* stdin may already be gone */ }
+        try { activeHost.stdin.end() } catch { /* stdin may already be gone */ }
       }
       disposing = (async () => {
-        if (!proc || hostClosed) return
+        if (!activeHost || hostClosed) return
         await waitForExit(exitTimeoutMs)
-        if (!hostClosed && proc.exitCode === null) {
-          try { proc.kill() } catch { /* already gone */ }
+        if (!hostClosed && activeHost.exitCode === null) {
+          try { activeHost.kill() } catch { /* already gone */ }
           await waitForExit(exitTimeoutMs)
         }
       })().finally(() => {
-        framer = undefined
-        if (proc) {
-          proc.stdout.removeAllListeners()
-          proc.stderr.removeAllListeners()
-          proc.stdin.removeAllListeners()
-          proc.removeAllListeners()
+        lineFramer = undefined
+        if (activeHost) {
+          activeHost.stdout.removeAllListeners()
+          activeHost.stderr.removeAllListeners()
+          activeHost.stdin.removeAllListeners()
+          activeHost.removeAllListeners()
         }
-        child = undefined
+        hostProcess = undefined
         resolveExit = undefined
         exitPromise = undefined
         onEvent = undefined
@@ -475,18 +481,18 @@ export function createNativeEngine(options: NativeEngineOptions = {}): PlaybackE
     },
   }
 
-  async function waitForExit(ms: number): Promise<void> {
+  async function waitForExit(timeoutMs: number): Promise<void> {
     if (!exitPromise || hostClosed) return
-    let timer: NodeJS.Timeout | undefined
+    let exitTimer: NodeJS.Timeout | undefined
     try {
       await Promise.race([
         exitPromise,
         new Promise<void>(resolve => {
-          timer = setTimeout(resolve, ms)
+          exitTimer = setTimeout(resolve, timeoutMs)
         }),
       ])
     } finally {
-      if (timer) clearTimeout(timer)
+      if (exitTimer) clearTimeout(exitTimer)
     }
   }
 }

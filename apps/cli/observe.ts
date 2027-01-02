@@ -11,23 +11,23 @@ export function observeEngine(
   engineName: 'mpv' | 'native',
 ): PlaybackEngine {
   // Diagnostic output must never break playback if stderr is closed.
-  const write = (value: Record<string, unknown>) => {
+  const writeObservation = (observation: Record<string, unknown>) => {
     try {
-      process.stderr.write('noppa-observe ' + JSON.stringify(value) + '\n')
+      process.stderr.write('noppa-observe ' + JSON.stringify(observation) + '\n')
     } catch {
       // Test observation is best-effort and not part of the playback contract.
     }
   }
-  const observed: PlaybackEngine = {
+  const observedEngine: PlaybackEngine = {
     open(request, onEvent) {
-      write({
+      writeObservation({
         event: 'open',
         engine: engineName,
         resumeMs: request.resumeMs,
         at: Date.now(),
       })
       return engine.open(request, (event) => {
-        write({
+        writeObservation({
           event: 'fact',
           engine: engineName,
           kind: event.kind,
@@ -42,6 +42,8 @@ export function observeEngine(
     stop: () => engine.stop(),
     dispose: () => engine.dispose(),
   }
-  if (engine.check) observed.check = () => engine.check!()
-  return observed
+  // Preserve the optional check capability without logging it; observation
+  // only taps load/fact calls and must not alter host startup.
+  if (engine.check) observedEngine.check = () => engine.check!()
+  return observedEngine
 }

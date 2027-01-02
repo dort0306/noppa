@@ -9,117 +9,144 @@ export const processor = 'noppa-parser@0.1.0-rc.1/cpu'
 type Span = [number,number,string]
 type Entity = {start:number,end:number,label:string}
 const require = createRequire(import.meta.url)
-const labels = 'TITLE GROUP VIDEO RESOLUTION EPISODE SUBTITLE AUDIO SPECIAL SOURCE VERSION SEASON'.split(' ')
-const tags = ['O',...labels.flatMap(name=>['B-'+name,'I-'+name])]
-const k = tags.length
+const entityLabels = 'TITLE GROUP VIDEO RESOLUTION EPISODE SUBTITLE AUDIO SPECIAL SOURCE VERSION SEASON'.split(' ')
+// Each label has an outside state plus begin/inside BIO states. The order must
+// match the frozen model's weight rows and the Python reference implementation.
+const stateTags = ['O',...entityLabels.flatMap(name=>['B-'+name,'I-'+name])]
+const stateCount = stateTags.length
 
 /** Validate the frozen file before interpreting its two little-endian F32 tensors. */
 function load() {
-  const bytes = readFileSync(new URL('./rc1/crf.safetensors',import.meta.url))
-  if (createHash('sha256').update(bytes).digest('hex')!=='cf621104b28efcc56ef8fb1af9dc7fd796795bfcb1cede75379f1d28bb515f80')
+  const weightBytes = readFileSync(new URL('./rc1/crf.safetensors',import.meta.url))
+  if (createHash('sha256').update(weightBytes).digest('hex')!=='cf621104b28efcc56ef8fb1af9dc7fd796795bfcb1cede75379f1d28bb515f80')
     throw Error('Invalid RC1 weights')
-  const start = 8+Number(bytes.readBigUInt64LE())
-  const header = JSON.parse(bytes.toString('utf8',8,start))
-  if (JSON.stringify(JSON.parse(header.__metadata__.rc1).tags)!==JSON.stringify(tags)) throw Error('Invalid RC1 tags')
-  function tensor(key:string,rows:number) {
-    const {dtype,shape,data_offsets:[a,b]}=header[key]
-    if (dtype!=='F32' || shape[0]!==rows || shape[1]!==k || b-a!==rows*k*4) throw Error('Invalid tensor')
-    return Float32Array.from({length:rows*k},(_,i)=>bytes.readFloatLE(start+a+4*i))
+  const headerEnd = 8+Number(weightBytes.readBigUInt64LE())
+  const header = JSON.parse(weightBytes.toString('utf8',8,headerEnd))
+  if (JSON.stringify(JSON.parse(header.__metadata__.rc1).tags)!==JSON.stringify(stateTags)) throw Error('Invalid RC1 tags')
+  function tensor(tensorName:string,rowCount:number) {
+    const {dtype,shape,data_offsets:[dataStart,dataEnd]}=header[tensorName]
+    if (dtype!=='F32' || shape[0]!==rowCount || shape[1]!==stateCount ||
+        dataEnd-dataStart!==rowCount*stateCount*4) throw Error('Invalid tensor')
+    return Float32Array.from({length:rowCount*stateCount},
+      (_,elementIndex)=>weightBytes.readFloatLE(headerEnd+dataStart+4*elementIndex))
   }
   return {
-    emb:tensor('weights.emb.weight',4096),tr:tensor('weights.tr',k),
+    embedding:tensor('weights.emb.weight',4096),transition:tensor('weights.tr',stateCount),
     parse:require('./rc1/run.cjs') as (input:{filename:string})=>unknown,
-    enrich:require('./rc1/rules.js').enrich as (x:unknown)=>Entity[],
-    merge:require('./rc1/hybrid.cjs') as (s:string,r:Entity[],p:Span[])=>Entity[],
+    enrich:require('./rc1/rules.js').enrich as (rulesInput:unknown)=>Entity[],
+    merge:require('./rc1/hybrid.cjs') as (rawFilename:string,ruleEntities:Entity[],modelSpans:Span[])=>Entity[],
   }
 }
 let cached:ReturnType<typeof load>|undefined
 
 // Match Python's string representations, including capitalization of boolean features.
-const bool=(v:boolean)=>v?'True':'False'
-function shape(w:string) {
-  if (/^[0-9]+$/.test(w)) return 'num'+Math.min(5,w.length)
-  if (!/^\p{L}+$/u.test(w)) return w
-  return (/^[a-z]+$/i.test(w)?'latin':'unicode')+bool(/^\p{Lu}+$/u.test(w))+bool(/^[\p{Lu}\p{Lt}]\p{Ll}*$/u.test(w))
+const pythonBoolean=(value:boolean)=>value?'True':'False'
+function wordShape(word:string) {
+  if (/^[0-9]+$/.test(word)) return 'num'+Math.min(5,word.length)
+  if (!/^\p{L}+$/u.test(word)) return word
+  return (/^[a-z]+$/i.test(word)?'latin':'unicode')+
+    pythonBoolean(/^\p{Lu}+$/u.test(word))+pythonBoolean(/^[\p{Lu}\p{Lt}]\p{Ll}*$/u.test(word))
 }
 
-function features(words:string[],i:number,depth:number) {
-  const w=words[i],lower=w.toLowerCase()
-  const values=[lower,shape(w),Math.min(i,6),Math.min(words.length-i,6),Math.min(depth,6),
-    Array.from(w).length,lower.slice(0,2),lower.slice(-2)]
-  for (const j of [i-2,i-1,i+1,i+2]) {
-    const a=words[j]??'<edge>'
-    values.push(a.toLowerCase(),shape(a))
+function featureIds(words:string[],wordIndex:number,bracketDepth:number) {
+  const word=words[wordIndex],lowercaseWord=word.toLowerCase()
+  // Feature names and their order are part of the RC1 weight contract.
+  const values=[lowercaseWord,wordShape(word),Math.min(wordIndex,6),Math.min(words.length-wordIndex,6),
+    Math.min(bracketDepth,6),Array.from(word).length,lowercaseWord.slice(0,2),lowercaseWord.slice(-2)]
+  for (const neighborOffset of [wordIndex-2,wordIndex-1,wordIndex+1,wordIndex+2]) {
+    const neighbor=words[neighborOffset]??'<edge>'
+    values.push(neighbor.toLowerCase(),wordShape(neighbor))
   }
-  values.push(bool(/^[IVX]+$/.test(w)),bool(/^(s|season|ova|oad|sp|special|episode|short)$/i.test(w)),
-    bool(/^[0-9]{2}$/.test(w)),bool(i<4),bool(words.slice(i+1,i+3).includes(']')),
-    bool(['[','【','('].includes(words[i-1])),bool(words.slice(i+1,i+6).some(a=>/^[0-9]{2}$/.test(a))),
-    bool(/^[A-Z]{2,}$/.test(w)))
-  return values.map((value,j)=>1+crc32(j+':'+value)%4095)
+  values.push(pythonBoolean(/^[IVX]+$/.test(word)),
+    pythonBoolean(/^(s|season|ova|oad|sp|special|episode|short)$/i.test(word)),
+    pythonBoolean(/^[0-9]{2}$/.test(word)),pythonBoolean(wordIndex<4),
+    pythonBoolean(words.slice(wordIndex+1,wordIndex+3).includes(']')),
+    pythonBoolean(['[','【','('].includes(words[wordIndex-1])),
+    pythonBoolean(words.slice(wordIndex+1,wordIndex+6).some(token=>/^[0-9]{2}$/.test(token))),
+    pythonBoolean(/^[A-Z]{2,}$/.test(word)))
+  return values.map((value,featureIndex)=>1+crc32(featureIndex+':'+value)%4095)
 }
 
 /** Viterbi with no boundary potentials. Ties choose the first state as in torch.max. */
 function decode(words:string[],model:ReturnType<typeof load>) {
-  const back = new Uint8Array(words.length*k)
-  let scores=new Float32Array(k),depth=0
-  for (const [i,w] of words.entries()) {
-    const next=new Float32Array(k)
-    for (const row of features(words,i,depth)) {
-      for (let j=0;j<k;j++) next[j]+=model.emb[row*k+j]
+  const backpointers = new Uint8Array(words.length*stateCount)
+  let stateScores=new Float32Array(stateCount),bracketDepth=0
+  for (const [wordIndex,word] of words.entries()) {
+    const nextScores=new Float32Array(stateCount)
+    for (const featureRow of featureIds(words,wordIndex,bracketDepth)) {
+      for (let stateIndex=0;stateIndex<stateCount;stateIndex++)
+        nextScores[stateIndex]+=model.embedding[featureRow*stateCount+stateIndex]
     }
-    if (['[','【','('].includes(w)) depth++
-    if (i) for (let j=0;j<k;j++) {
-      let best=-Infinity
-      for (let prev=0;prev<k;prev++) {
-        const score=Math.fround(scores[prev]+model.tr[prev*k+j])
-        if (score>best) {best=score;back[i*k+j]=prev}
+    if (['[','【','('].includes(word)) bracketDepth++
+    if (wordIndex) for (let stateIndex=0;stateIndex<stateCount;stateIndex++) {
+      let bestPreviousScore=-Infinity
+      for (let previousState=0;previousState<stateCount;previousState++) {
+        // f32 rounding at every transition mirrors the Python/torch scoring.
+        const transitionScore=Math.fround(stateScores[previousState]+
+          model.transition[previousState*stateCount+stateIndex])
+        if (transitionScore>bestPreviousScore) {
+          bestPreviousScore=transitionScore
+          backpointers[wordIndex*stateCount+stateIndex]=previousState
+        }
       }
-      next[j]+=best
+      nextScores[stateIndex]+=bestPreviousScore
     }
-    scores=next
+    stateScores=nextScores
   }
-  let state=scores.indexOf(Math.max(...scores))
-  const path=new Uint8Array(words.length)
-  for (let i=words.length-1;i>=0;i--) {
-    path[i]=state
-    state=back[i*k+state]
+  let state=stateScores.indexOf(Math.max(...stateScores))
+  const statePath=new Uint8Array(words.length)
+  for (let wordIndex=words.length-1;wordIndex>=0;wordIndex--) {
+    statePath[wordIndex]=state
+    state=backpointers[wordIndex*stateCount+state]
   }
   const spans:Span[]=[]
   let start=0
-  for (const [i,word] of words.entries()) {
+  for (const [wordIndex,word] of words.entries()) {
     const end=start+Array.from(word).length
-    const tag=tags[path[i]],label=tag.slice(2),last=spans.at(-1)
-    if (tag.startsWith('I-') && last?.[2]===label && last[1]===start) last[1]=end
-    else if (path[i]) spans.push([start,end,label])
+    const tag=stateTags[statePath[wordIndex]],label=tag.slice(2),previousSpan=spans.at(-1)
+    // Merge an inside tag only when it continues the same entity with no gap.
+    if (tag.startsWith('I-') && previousSpan?.[2]===label && previousSpan[1]===start) previousSpan[1]=end
+    else if (statePath[wordIndex]) spans.push([start,end,label])
     start=end
   }
   return spans
 }
 
 /** Return upstream code point spans and UTF-16 boundaries for the catalog. */
-export function infer(raw:string) {
+export function infer(rawFilename:string) {
   const model=cached??=load()
-  const words=raw.match(/[a-zA-Z]+|[0-9]+|./gsu)??[]
-  const predicted=decode(words,model)
-  const prefix=Array.from(raw.match(/^(?:\[[^\]]+\]|【[^】]+】)/u)?.[0]??'').length
-  const filtered=predicted.filter(([,h,t])=>!(t==='TITLE' && h<=prefix &&
-    predicted.some(([a,,kind])=>kind==='TITLE' && a>=prefix)))
-  let spans:Span[]=model.merge(raw,model.enrich(model.parse({filename:raw})),filtered)
-    .map(e=>[e.start,e.end,e.label])
-  if (raw.startsWith('[') && prefix && predicted.some(([,h,t])=>t==='TITLE' && h<=prefix) &&
-      spans.some(([l,h,t])=>t==='TITLE' && l>=prefix && spans.some(([u,,kind])=>kind==='EPISODE' && u>=h)))
-    spans=[[1,prefix-1,'GROUP'],...spans.filter(e=>e[0]>=prefix)]
+  const words=rawFilename.match(/[a-zA-Z]+|[0-9]+|./gsu)??[]
+  const predictedSpans=decode(words,model)
+  const prefixCodePointCount=Array.from(rawFilename.match(/^(?:\[[^\]]+\]|【[^】]+】)/u)?.[0]??'').length
+  // Drop a title that lies entirely inside a bracketed prefix when the model
+  // also found a title after that prefix; upstream calls this a duplicate title.
+  const filteredSpans=predictedSpans.filter(([,spanEnd,entityKind])=>!(entityKind==='TITLE' &&
+    spanEnd<=prefixCodePointCount && predictedSpans.some(([spanStart,,candidateKind])=>
+      candidateKind==='TITLE' && spanStart>=prefixCodePointCount)))
+  let spans:Span[]=model.merge(rawFilename,model.enrich(model.parse({filename:rawFilename})),filteredSpans)
+    .map(entity=>[entity.start,entity.end,entity.label])
+  if (rawFilename.startsWith('[') && prefixCodePointCount &&
+      predictedSpans.some(([,spanEnd,entityKind])=>entityKind==='TITLE' && spanEnd<=prefixCodePointCount) &&
+      spans.some(([start,end,entityKind])=>entityKind==='TITLE' && start>=prefixCodePointCount &&
+        spans.some(([episodeStart,,candidateKind])=>candidateKind==='EPISODE' && episodeStart>=end)))
+    spans=[[1,prefixCodePointCount-1,'GROUP'],...spans.filter(entity=>entity[0]>=prefixCodePointCount)]
 
-  const offsets=[0]
-  for (const c of raw) offsets.push(offsets.at(-1)!+c.length)
-  const languages=/(?<![a-z0-9])(?:(?:chs|cht|big5|gb|sc|tc|jp[n]?|chi)(?:[&＆_+](?:chs|cht|big5|gb|sc|tc|jp[n]?|chi))+|multi-subs?)(?![a-z0-9])|[简簡繁中][日繁]日?/giu
-  for (const m of raw.matchAll(languages)) {
-    const l=offsets.indexOf(m.index),h=offsets.indexOf(m.index+m[0].length)
-    const overlaps=spans.filter(([a,b])=>a<h && b>l)
-    if (overlaps.some(e=>!['SUBTITLE','AUDIO_LANG'].includes(e[2]))) continue
-    if (!overlaps.length && !/^[\]】) ._]|^内|^雙|^双|^$/.test(raw.slice(offsets[h]))) continue
-    spans=spans.filter(e=>!overlaps.includes(e))
-    spans.push([l,h,'SUBTITLE'])
+  // The upstream protocol uses Unicode code points; the catalog and JavaScript
+  // string offsets use UTF-16 code units. Build the mapping once per filename.
+  const utf16Offsets=[0]
+  for (const character of rawFilename) utf16Offsets.push(utf16Offsets.at(-1)!+character.length)
+  const languagePattern=/(?<![a-z0-9])(?:(?:chs|cht|big5|gb|sc|tc|jp[n]?|chi)(?:[&＆_+](?:chs|cht|big5|gb|sc|tc|jp[n]?|chi))+|multi-subs?)(?![a-z0-9])|[简簡繁中][日繁]日?/giu
+  for (const languageMatch of rawFilename.matchAll(languagePattern)) {
+    const start=utf16Offsets.indexOf(languageMatch.index)
+    const end=utf16Offsets.indexOf(languageMatch.index+languageMatch[0].length)
+    const overlappingSpans=spans.filter(([spanStart,spanEnd])=>spanStart<end && spanEnd>start)
+    // Never overwrite an entity other than a subtitle/language span. A bare
+    // language token also needs a separator or bracket to bound it.
+    if (overlappingSpans.some(span=>!['SUBTITLE','AUDIO_LANG'].includes(span[2]))) continue
+    if (!overlappingSpans.length &&
+        !/^[\]】) ._]|^内|^雙|^双|^$/.test(rawFilename.slice(utf16Offsets[end]))) continue
+    spans=spans.filter(span=>!overlappingSpans.includes(span))
+    spans.push([start,end,'SUBTITLE'])
   }
-  return {spans:spans.sort((a,b)=>a[0]-b[0]),offsets}
+  return {spans:spans.sort((first,second)=>first[0]-second[0]),offsets:utf16Offsets}
 }

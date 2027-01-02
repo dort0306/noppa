@@ -17,7 +17,7 @@ type Player = Tracks & {
 }
 type Constructor = new (options:object)=>Player
 const globals = window as unknown as Record<string,Constructor & {default?:Constructor}>
-const lib = globals.AVPlayer || globals.avplayer
+const playerLibrary = globals.AVPlayer || globals.avplayer
 const get = (id:string)=>document.getElementById(id)!
 const button = (id:string)=>get(id) as HTMLButtonElement
 const cut = get('cut') as HTMLSelectElement
@@ -84,7 +84,7 @@ function clock(ms:number) {
 }
 async function open(current:Load) {
   load = current
-  const PlayerClass = lib.default || lib
+  const PlayerClass = playerLibrary.default || playerLibrary
   const player = new PlayerClass({container:get('video'),getWasm(type:string,id:number){
     const name = type==='decoder' ? codecs[id] : type==='resampler' ? 'resample' : type==='stretchpitcher' ? 'stretchpitch' : type
     if (name) return new URL(name+'-simd.wasm',location.href).href
@@ -126,7 +126,7 @@ async function play(native:boolean) {
   controls()
   get('status').textContent = native ? '备用播放器运行中' : '正在加载…'
   try {
-    if (!native && !lib) throw Error('Missing player')
+    if (!native && !playerLibrary) throw Error('Missing player')
     await api('play?'+new URLSearchParams({item:selected,timeline:cut.value,native:native?'1':'0'}),true)
     // Core can replace the active load at a part boundary without ending the session.
     while (true) {
@@ -173,9 +173,9 @@ gallery(smoke,async(row)=>{
   get('status').textContent=''
   get('detailScroll').scrollTop=0
   try {
-    await showDetail(row.id,(current,label)=>{
-      media=current
-      selected=current.id
+    await showDetail(row.id,(episode,label)=>{
+      media=episode
+      selected=episode.id
       get('title').textContent=label
       controls()
     })
@@ -189,9 +189,9 @@ gallery(smoke,async(row)=>{
 })
 
 if (location.search==='?tokenSave' || location.search==='?tokenRead') {
-  void import('./verify.ts').then(v=>v.verifyToken()).catch(()=>console.log('desktop-fail'))
+  void import('./verify.ts').then(verifyModule=>verifyModule.verifyToken()).catch(()=>console.log('desktop-fail'))
 }
 
 if (location.search==='?batch') {
-  void import('./verify.ts').then(v=>v.verifyBatch()).catch(()=>console.log('desktop-fail'))
+  void import('./verify.ts').then(verifyModule=>verifyModule.verifyBatch()).catch(()=>console.log('desktop-fail'))
 }

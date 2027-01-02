@@ -1,143 +1,156 @@
 const {networkFetch}=require('../../packages/core/network.cjs')
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, ipcMain, safeStorage, dialog } = require('electron')
+const { join, dirname } = require('node:path')
+const fs = require('node:fs')
+const {serviceRoot,danmu}=require('./service.cjs')
 
 // Keep Node and the catalog out of the video renderer.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 app.whenReady().then(async () => {
-  const smoke = process.env.NOPPA_DESKTOP_SMOKE === '1'
-  const win = new BrowserWindow({
+  const isSmokeRun = process.env.NOPPA_DESKTOP_SMOKE === '1'
+  const mainWindow = new BrowserWindow({
     width: 1160, height: 740, minWidth: 780, minHeight: 480,
-    show: !smoke, backgroundColor: '#0a0b10',
-    webPreferences: { preload:join(__dirname,'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: !smoke }
+    show: !isSmokeRun, backgroundColor: '#0a0b10',
+    webPreferences: { preload:join(__dirname,'preload.cjs'), sandbox: true, contextIsolation: true,
+      nodeIntegration: false, backgroundThrottling: !isSmokeRun }
   })
   // This renderer only loads the local capability server (including video and
   // credentials). All provider traffic originates in Core or Electron main.
-  if (process.platform==='win32') await win.webContents.session.setProxy({mode:'direct'})
-  if (smoke) win.webContents.setAudioMuted(true)
-  await register(win,smoke)
-  win.setMenu(null)
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  win.webContents.on('will-navigate', e => e.preventDefault())
-  win.webContents.on('render-process-gone', () => app.exit(1))
-  if (smoke) {
-    win.webContents.on('console-message', (_, level, msg) => {
-      const line = typeof level === 'object' ? level.message : msg
+  if (process.platform==='win32') await mainWindow.webContents.session.setProxy({mode:'direct'})
+  if (isSmokeRun) mainWindow.webContents.setAudioMuted(true)
+  await registerIpcHandlers(mainWindow,isSmokeRun)
+  mainWindow.setMenu(null)
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  mainWindow.webContents.on('will-navigate', navigationEvent => navigationEvent.preventDefault())
+  mainWindow.webContents.on('render-process-gone', () => app.exit(1))
+  if (isSmokeRun) {
+    mainWindow.webContents.on('console-message', (_event, level, legacyMessage) => {
+      const line = typeof level === 'object' ? level.message : legacyMessage
       if (/^CHECK [a-z -]+$/.test(line)) console.log(line)
       if (process.env.NOPPA_TRACK_TEST==='details') {
         // Chromium's fullscreen request needs a user gesture in a hidden test window.
-        if (line==='test-fullscreen') void win.webContents.executeJavaScript("document.getElementById('full').click()",true)
+        if (line==='test-fullscreen')
+          void mainWindow.webContents.executeJavaScript("document.getElementById('full').click()",true)
         if (process.env.NOPPA_DETAIL_CAPTURE==='1' && ['test-detail','test-dock'].includes(line)) {
           // Resize forces the hidden compositor to present the latest selected episode.
-          const [width,height]=win.getContentSize()
-          win.setContentSize(width+1,height)
-          setTimeout(()=>void win.webContents.capturePage().then(image=>fs.writeFileSync(join(__dirname,'../../.temp',line+'.png'),image.toPNG())),150)
+          const [width,height]=mainWindow.getContentSize()
+          mainWindow.setContentSize(width+1,height)
+          setTimeout(()=>void mainWindow.webContents.capturePage().then(image=>
+            fs.writeFileSync(join(__dirname,'../../.temp',line+'.png'),image.toPNG())),150)
         }
       }
       if (line==='test-profile' && process.env.NOPPA_TRACK_TEST==='offline' && process.env.NOPPA_DETAIL_CAPTURE==='1') {
-        const [width,height]=win.getContentSize()
-        win.setContentSize(width+1,height)
-        setTimeout(()=>void win.webContents.capturePage().then(image=>fs.writeFileSync(join(__dirname,'../../.temp/test-profile.png'),image.toPNG())),200)
+        const [width,height]=mainWindow.getContentSize()
+        mainWindow.setContentSize(width+1,height)
+        setTimeout(()=>void mainWindow.webContents.capturePage().then(image=>
+          fs.writeFileSync(join(__dirname,'../../.temp/test-profile.png'),image.toPNG())),200)
       }
       if (line === 'desktop-pass') app.exit(0)
       if (line === 'desktop-fail') app.exit(1)
     })
     setTimeout(() => app.exit(2), ['providers','batch'].includes(process.env.NOPPA_TRACK_TEST) ? 150000 : 30000)
   }
-  await win.loadURL(process.env.NOPPA_WINDOW_URL)
+  await mainWindow.loadURL(process.env.NOPPA_WINDOW_URL)
 }).catch(() => app.exit(1))
 app.on('window-all-closed', () => app.quit())
-const {ipcMain,safeStorage,dialog}=require('electron')
-const {join}=require('node:path')
-const fs=require('node:fs')
-const {serviceRoot,danmu}=require('./service.cjs')
 
 // Store only an OS-encrypted blob outside the catalog. Tests never read the
 // regular profile or contact a configured provider.
-async function register(win,smoke) {
+async function registerIpcHandlers(mainWindow,isSmokeRun) {
   // Smoke runs get a separate profile, including across a test restart.
-  const tokenPath=join(smoke ? require('node:path').dirname(process.env.NOPPA_DB) : app.getPath('userData'),'noppa-tmdb.bin')
-  const endpoint=new URL('credential',process.env.NOPPA_WINDOW_URL)
-  async function publish(value,saved=false) {
-    const result=await networkFetch(endpoint,{method:'POST',body:value,redirect:'error',
-      headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY,'X-Noppa-Saved':saved?'1':'0'}})
-    if (!result.ok) throw Error()
+  const tokenFilePath=join(isSmokeRun ? dirname(process.env.NOPPA_DB) : app.getPath('userData'),'noppa-tmdb.bin')
+  const credentialEndpoint=new URL('credential',process.env.NOPPA_WINDOW_URL)
+  async function publishCredential(tokenValue,persisted=false) {
+    const response=await networkFetch(credentialEndpoint,{method:'POST',body:tokenValue,redirect:'error',
+      headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY,'X-Noppa-Saved':persisted?'1':'0'}})
+    if (!response.ok) throw Error()
   }
-  let tokenError=false
-  if (fs.existsSync(tokenPath)) {
-    try { await publish(safeStorage.decryptString(fs.readFileSync(tokenPath))) }
-    catch { tokenError=true }
+  let credentialError=false
+  if (fs.existsSync(tokenFilePath)) {
+    try { await publishCredential(safeStorage.decryptString(fs.readFileSync(tokenFilePath))) }
+    catch { credentialError=true }
   }
-  const path=join(app.getPath('userData'),'noppa-danmu.bin')
+  const danmuConfigPath=join(app.getPath('userData'),'noppa-danmu.bin')
   // A cover is a disposable UI asset keyed by Work or, for ungrouped media,
   // by item. Never write alongside the original video or import the source path.
-  const directory=smoke ? fs.mkdtempSync(join(app.getPath('temp'),'noppa-cover-test-'))
+  const coverDirectory=isSmokeRun ? fs.mkdtempSync(join(app.getPath('temp'),'noppa-cover-test-'))
     : join(app.getPath('userData'),'noppa-covers')
-  let config={address:'',auto:false}
-  let unreadable=false
-  if (!smoke && fs.existsSync(path)) {
-    try { config=JSON.parse(safeStorage.decryptString(fs.readFileSync(path))) }
-    catch { unreadable=true }
+  let danmuConfig={address:'',auto:false}
+  let danmuConfigUnreadable=false
+  if (!isSmokeRun && fs.existsSync(danmuConfigPath)) {
+    try { danmuConfig=JSON.parse(safeStorage.decryptString(fs.readFileSync(danmuConfigPath))) }
+    catch { danmuConfigUnreadable=true }
   }
-  ipcMain.handle('desktop',async(event,action,data={})=>{
-    if (event.sender!==win.webContents || event.senderFrame!==win.webContents.mainFrame ||
-        event.senderFrame.url!==process.env.NOPPA_WINDOW_URL) return null
+  ipcMain.handle('desktop',async(ipcEvent,actionName,payload={})=>{
+    // Only the exact main frame may use this capability bridge. Returning null
+    // for another sender avoids disclosing whether the operation would succeed.
+    if (ipcEvent.sender!==mainWindow.webContents || ipcEvent.senderFrame!==mainWindow.webContents.mainFrame ||
+        ipcEvent.senderFrame.url!==process.env.NOPPA_WINDOW_URL) return null
     try {
-      if (action==='token' || action==='saveToken' || action==='clearToken') {
-        if (action==='saveToken') {
-          const value=data.value.trim().replace(/^Bearer\s+/i,'')
-          if (!/^[!-~]{1,1200}$/.test(value) || !safeStorage.isEncryptionAvailable() ||
-              process.platform==='linux' && safeStorage.getSelectedStorageBackend?.()==='basic_text') throw Error()
-          fs.writeFileSync(tokenPath+'.tmp',safeStorage.encryptString(value),{mode:0o600})
-          fs.renameSync(tokenPath+'.tmp',tokenPath)
-          tokenError=true
-          await publish(value,true)
-          tokenError=false
-        } else if (action==='clearToken') {
-          fs.rmSync(tokenPath,{force:true})
-          await publish('')
-          tokenError=false
+      if (actionName==='token' || actionName==='saveToken' || actionName==='clearToken') {
+        if (actionName==='saveToken') {
+          const tokenValue=payload.value.trim().replace(/^Bearer\s+/i,'')
+          // Linux's basic_text backend is not encryption; reject storing secrets
+          // there rather than trusting a misleading safeStorage capability flag.
+          if (!/^[!-~]{1,1200}$/.test(tokenValue) || !safeStorage.isEncryptionAvailable() ||
+              process.platform==='linux' && safeStorage.getSelectedStorageBackend?.()==='basic_text')
+            throw Error()
+          fs.writeFileSync(tokenFilePath+'.tmp',safeStorage.encryptString(tokenValue),{mode:0o600})
+          fs.renameSync(tokenFilePath+'.tmp',tokenFilePath)
+          credentialError=true
+          await publishCredential(tokenValue,true)
+          credentialError=false
+        } else if (actionName==='clearToken') {
+          fs.rmSync(tokenFilePath,{force:true})
+          await publishCredential('')
+          credentialError=false
         }
-        const {configured}=await (await networkFetch(endpoint)).json()
-        return {saved:fs.existsSync(tokenPath),configured,tokenError}
+        const {configured}=await (await networkFetch(credentialEndpoint)).json()
+        return {saved:fs.existsSync(tokenFilePath),configured,tokenError:credentialError}
       }
-      if (action==='cover' || action==='saveCover') {
-        if (!/^[a-f0-9-]{36}$/.test(data.id)) throw Error()
-        const file=join(directory,data.id+'.jpg')
-        if (action==='cover') {
-          if (!fs.existsSync(file)) return null
-          return 'data:image/jpeg;base64,'+(await fs.promises.readFile(file)).toString('base64')
+      if (actionName==='cover' || actionName==='saveCover') {
+        if (typeof payload.id!=='string' || !/^[a-f0-9-]{36}$/.test(payload.id)) throw Error()
+        const coverFile=join(coverDirectory,payload.id+'.jpg')
+        if (actionName==='cover') {
+          if (!fs.existsSync(coverFile)) return null
+          return 'data:image/jpeg;base64,'+(await fs.promises.readFile(coverFile)).toString('base64')
         }
-        if (typeof data.url!=='string' || data.url.length>1500000 ||
-            !data.url.startsWith('data:image/jpeg;base64,')) throw Error()
-        fs.mkdirSync(directory,{recursive:true})
-        fs.writeFileSync(file+'.tmp',Buffer.from(data.url.split(',')[1],'base64'))
-        fs.renameSync(file+'.tmp',file)
+        if (typeof payload.url!=='string' || payload.url.length>1500000 ||
+            !payload.url.startsWith('data:image/jpeg;base64,')) throw Error()
+        fs.mkdirSync(coverDirectory,{recursive:true})
+        fs.writeFileSync(coverFile+'.tmp',Buffer.from(payload.url.split(',')[1],'base64'))
+        fs.renameSync(coverFile+'.tmp',coverFile)
         return true
       }
-      if ((action==='folder' || action==='install-model') && !smoke) {
-        const selection=await dialog.showOpenDialog(win,action==='folder'?{properties:['openDirectory']}:
+      if ((actionName==='folder' || actionName==='install-model') && !isSmokeRun) {
+        // The native picker supplies the filesystem path. The renderer never
+        // gets to choose an arbitrary path for a scan or model import.
+        const selection=await dialog.showOpenDialog(mainWindow,actionName==='folder'?{properties:['openDirectory']}:
           {properties:['openFile'],filters:[{name:'Noppa Qwen CPU',extensions:['zip']}]})
         if (selection.canceled) return false
-        const response=await networkFetch(new URL(action,process.env.NOPPA_WINDOW_URL),{
+        const importResponse=await networkFetch(new URL(actionName,process.env.NOPPA_WINDOW_URL),{
           method:'POST',body:selection.filePaths[0],headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY}
         })
-        if (!response.ok) throw Error()
-        return await response.json()
+        if (!importResponse.ok) throw Error()
+        return await importResponse.json()
       }
-      if (action==='save' && !smoke) {
-        const address=data.clear ? '' : data.address ? serviceRoot(data.address) : config.address
-        const next={address,auto:!!address && data.auto===true}
+      if (actionName==='save' && !isSmokeRun) {
+        const address=payload.clear ? '' : payload.address ? serviceRoot(payload.address) : danmuConfig.address
+        const nextDanmuConfig={address,auto:!!address && payload.auto===true}
         if (address) {
-          if (!safeStorage.isEncryptionAvailable() || process.platform==='linux' && safeStorage.getSelectedStorageBackend?.()==='basic_text') throw Error()
-          fs.writeFileSync(path+'.tmp',safeStorage.encryptString(JSON.stringify(next)),{mode:0o600})
-          fs.renameSync(path+'.tmp',path)
-        } else if (data.clear) fs.rmSync(path,{force:true})
+          if (!safeStorage.isEncryptionAvailable() || process.platform==='linux' &&
+              safeStorage.getSelectedStorageBackend?.()==='basic_text') throw Error()
+          fs.writeFileSync(danmuConfigPath+'.tmp',
+            safeStorage.encryptString(JSON.stringify(nextDanmuConfig)),{mode:0o600})
+          fs.renameSync(danmuConfigPath+'.tmp',danmuConfigPath)
+        } else if (payload.clear) fs.rmSync(danmuConfigPath,{force:true})
         else throw Error()
-        config=next
-        unreadable=false
+        danmuConfig=nextDanmuConfig
+        danmuConfigUnreadable=false
       }
-      if (action==='settings' || action==='save') return {configured:!!config.address,auto:config.auto,unreadable}
-      return await danmu(config,action,data)
+      if (actionName==='settings' || actionName==='save')
+        return {configured:!!danmuConfig.address,auto:danmuConfig.auto,unreadable:danmuConfigUnreadable}
+      return await danmu(danmuConfig,actionName,payload)
     } catch { return {failed:true} }
   })
 }

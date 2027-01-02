@@ -14,51 +14,66 @@ export function organize(db:DatabaseSync,input:Arrangement,apply:true):{item:str
 export function organize(db:DatabaseSync,input:Arrangement,apply?:false):Preview
 export function organize(db:DatabaseSync,input:Arrangement,apply=false):Preview|{item:string,timeline:string,revision:number} {
   return atomic(db,()=>{
-    const {item,revision,label,parts,absorb=[],replace}=input
-    if (item!==undefined && (typeof item!=='string' || !item) ||
-        replace!==undefined && (typeof replace!=='string' || !replace)) throw Error('Invalid target')
-    if (typeof label!=='string' || !label.trim() || !Array.isArray(parts) || !parts.length ||
-        !Array.isArray(absorb)) throw Error('Invalid arrangement')
+    const {item:targetItemId,revision:expectedRevision,label:timelineLabel,parts,absorb:absorbedOwners=[],replace:replacedTimelineId}=input
+    if (targetItemId!==undefined && (typeof targetItemId!=='string' || !targetItemId) ||
+        replacedTimelineId!==undefined && (typeof replacedTimelineId!=='string' || !replacedTimelineId))
+      throw Error('Invalid target')
+    if (typeof timelineLabel!=='string' || !timelineLabel.trim() || !Array.isArray(parts) || !parts.length ||
+        !Array.isArray(absorbedOwners)) throw Error('Invalid arrangement')
     const conflicts:string[]=[]
-    const affected=[...(item?[{item,revision}]:[]),...absorb].map(owner=>{
-      const row=db.prepare('SELECT * FROM items WHERE id=? AND archived=0').get(owner.item)
-      if (!row || row.revision!==owner.revision) throw Error('Revision conflict '+row?.revision)
-      const history=db.prepare('SELECT * FROM playback WHERE item=?').get(owner.item)
-      const locks=db.prepare('SELECT * FROM locks WHERE item=?').all(owner.item)
-      const bindings=db.prepare('SELECT * FROM bindings WHERE item=?').all(owner.item)
-      if (owner.item!==item && (history || locks.length || row.work || bindings.length!==1 ||
-          !parts.some(p=>p.asset===bindings[0].asset))) conflicts.push(String(owner.item))
-      if (owner.item===item && replace && history) conflicts.push(String(item))
-      return {row,history,locks,bindings}
+    const affectedOwners=[...(targetItemId?[{item:targetItemId,revision:expectedRevision}]:[]),...absorbedOwners].map(ownership=>{
+      const itemRow=db.prepare('SELECT * FROM items WHERE id=? AND archived=0').get(ownership.item)
+      if (!itemRow || itemRow.revision!==ownership.revision) throw Error('Revision conflict '+itemRow?.revision)
+      const playbackRow=db.prepare('SELECT * FROM playback WHERE item=?').get(ownership.item)
+      const itemLocks=db.prepare('SELECT * FROM locks WHERE item=?').all(ownership.item)
+      const itemBindings=db.prepare('SELECT * FROM bindings WHERE item=?').all(ownership.item)
+      // Absorbing an item is safe only for an untouched, single-file placeholder
+      // that uses one of the requested assets. The target may keep history only
+      // when this operation creates a new timeline instead of replacing one.
+      if (ownership.item!==targetItemId && (playbackRow || itemLocks.length || itemRow.work ||
+          itemBindings.length!==1 || !parts.some(part=>part.asset===itemBindings[0].asset)))
+        conflicts.push(String(ownership.item))
+      if (ownership.item===targetItemId && replacedTimelineId && playbackRow) conflicts.push(String(targetItemId))
+      return {row:itemRow,history:playbackRow,locks:itemLocks,bindings:itemBindings}
     })
-    if (!item && (revision!==undefined || typeof input.title!=='string' || !input.title.trim() || replace)) throw Error('Missing title')
-    if (absorb.some(a=>a.item===item)) throw Error('Cannot absorb target')
-    const locations=parts.map((part,index)=>{
-      const {asset,startMs=0,endMs=null}=part
-      const info=db.prepare('SELECT a.id,json_extract(info,\'$.format.duration\') duration FROM assets a LEFT JOIN analysis ON asset=a.id WHERE a.id=?').get(asset)
-      const duration=Number(info?.duration)*1000
-      if (!info || 'part' in part || !Number.isSafeInteger(startMs) || startMs<0 ||
+    if (!targetItemId && (expectedRevision!==undefined || typeof input.title!=='string' || !input.title.trim() ||
+        replacedTimelineId)) throw Error('Missing title')
+    if (absorbedOwners.some(ownership=>ownership.item===targetItemId)) throw Error('Cannot absorb target')
+    const partLocations=parts.map((part,partIndex)=>{
+      const {asset:assetId,startMs=0,endMs=null}=part
+      const assetInfo=db.prepare('SELECT a.id,json_extract(info,\'$.format.duration\') duration FROM assets a LEFT JOIN analysis ON asset=a.id WHERE a.id=?').get(assetId)
+      const durationMs=Number(assetInfo?.duration)*1000
+      // Unknown duration is allowed, but a known duration still bounds explicit
+      // ranges. Millisecond values must be exact so checkpoints remain comparable.
+      if (!assetInfo || 'part' in part || !Number.isSafeInteger(startMs) || startMs<0 ||
           endMs!==null && (!Number.isSafeInteger(endMs) || endMs<=startMs) ||
-          duration>0 && (startMs>=duration || endMs!==null && endMs>Math.ceil(duration))) throw Error('Invalid range')
-      if (parts.slice(0,index).some(p=>p.asset===asset && (p.endMs??Infinity)>startMs)) throw Error('Overlapping ranges')
-      return db.prepare('SELECT source,path,state FROM locations WHERE asset=?').all(asset)
+          durationMs>0 && (startMs>=durationMs || endMs!==null && endMs>Math.ceil(durationMs)))
+        throw Error('Invalid range')
+      if (parts.slice(0,partIndex).some(previous=>previous.asset===assetId && (previous.endMs??Infinity)>startMs))
+        throw Error('Overlapping ranges')
+      return db.prepare('SELECT source,path,state FROM locations WHERE asset=?').all(assetId)
     })
-    if (replace && !db.prepare('SELECT 1 FROM timelines WHERE id=? AND item=?').get(replace,item!))
+    if (replacedTimelineId && !db.prepare('SELECT 1 FROM timelines WHERE id=? AND item=?').get(replacedTimelineId,targetItemId!))
       throw Error('Wrong timeline')
-    if (!apply) return {affected,locations,conflicts}
+    if (!apply) return {affected:affectedOwners,locations:partLocations,conflicts}
     if (conflicts.length) throw Error('History or lock conflict')
-    const target=item??randomUUID()
-    if (!item) db.prepare("INSERT INTO items(id,title,recognition) VALUES(?,?,'manual')").run(target,input.title!)
-    if (replace) {
-      db.prepare('DELETE FROM bindings WHERE timeline=?').run(replace)
-      db.prepare('DELETE FROM timelines WHERE id=?').run(replace)
+    const resolvedItemId=targetItemId??randomUUID()
+    if (!targetItemId)
+      db.prepare("INSERT INTO items(id,title,recognition) VALUES(?,?,'manual')").run(resolvedItemId,input.title!)
+    if (replacedTimelineId) {
+      db.prepare('DELETE FROM bindings WHERE timeline=?').run(replacedTimelineId)
+      db.prepare('DELETE FROM timelines WHERE id=?').run(replacedTimelineId)
     }
-    const timeline=randomUUID()
-    db.prepare('INSERT INTO timelines(id,item,label) VALUES(?,?,?)').run(timeline,target,label)
-    const add=db.prepare('INSERT INTO bindings VALUES(?,?,?,?,?,?,?)')
-    parts.forEach((p,i)=>add.run(target,p.asset,i,p.startMs??0,p.endMs??null,randomUUID(),timeline))
-    for (const owner of absorb) db.prepare('UPDATE items SET archived=1,revision=revision+1 WHERE id=?').run(owner.item)
-    db.prepare('UPDATE items SET revision=revision+1 WHERE id=?').run(target)
-    return {item:target,timeline,revision:(revision??0)+1}
+    const timelineId=randomUUID()
+    db.prepare('INSERT INTO timelines(id,item,label) VALUES(?,?,?)').run(timelineId,resolvedItemId,timelineLabel)
+    const insertBinding=db.prepare('INSERT INTO bindings VALUES(?,?,?,?,?,?,?)')
+    parts.forEach((part,partIndex)=>insertBinding.run(resolvedItemId,part.asset,partIndex,part.startMs??0,
+      part.endMs??null,randomUUID(),timelineId))
+    // Absorbed placeholders are archived rather than deleted, retaining their
+    // UUIDs so old evidence cannot later be mistaken for a new identity.
+    for (const ownership of absorbedOwners)
+      db.prepare('UPDATE items SET archived=1,revision=revision+1 WHERE id=?').run(ownership.item)
+    db.prepare('UPDATE items SET revision=revision+1 WHERE id=?').run(resolvedItemId)
+    return {item:resolvedItemId,timeline:timelineId,revision:(expectedRevision??0)+1}
   })
 }

@@ -52,40 +52,40 @@ function play(item:string, timeline:string, native:boolean) {
 }
 
 // Only the private window can issue commands. Paths never cross the renderer boundary.
-const server = createServer((req,res) => {
-  const reject = (status:number) => { res.writeHead(status); res.end() }
+const server = createServer((request,response) => {
+  const reject = (status:number) => { response.writeHead(status); response.end() }
   try {
-    if ('http://' + req.headers.host !== origin || !req.url?.startsWith(prefix)) return reject(404)
-    const [key,query] = req.url.slice(prefix.length).split('?')
-    const args = new URLSearchParams(query)
-    res.setHeader('Cross-Origin-Opener-Policy','same-origin')
-    res.setHeader('Cross-Origin-Embedder-Policy','require-corp')
-    res.setHeader('Referrer-Policy','no-referrer')
-    res.setHeader('Cache-Control','no-store')
-    const json = (value:unknown) => { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify(value)) }
-    if (req.method === 'POST') {
+    if ('http://' + request.headers.host !== origin || !request.url?.startsWith(prefix)) return reject(404)
+    const [key,query] = request.url.slice(prefix.length).split('?')
+    const queryParams = new URLSearchParams(query)
+    response.setHeader('Cross-Origin-Opener-Policy','same-origin')
+    response.setHeader('Cross-Origin-Embedder-Policy','require-corp')
+    response.setHeader('Referrer-Policy','no-referrer')
+    response.setHeader('Cache-Control','no-store')
+    const json = (value:unknown) => { response.setHeader('Content-Type','application/json'); response.end(JSON.stringify(value)) }
+    if (request.method === 'POST') {
       // Only Electron main knows this capability. Neither the credential nor its
       // encrypted bytes are sent back to the renderer.
-      if (key==='credential' && req.headers['x-noppa-import']===importKey) {
+      if (key==='credential' && request.headers['x-noppa-import']===importKey) {
         let value=''
-        req.setEncoding('utf8')
-        req.on('data',chunk=>{value+=chunk})
-        req.on('end',()=>{
+        request.setEncoding('utf8')
+        request.on('data',chunk=>{value+=chunk})
+        request.on('end',()=>{
           if (value.length>1200 || /[^!-~]/.test(value) || cancel.signal.aborted) return reject(400)
           try {
             library.setTmdbToken(value)
-            if (value && req.headers['x-noppa-saved']==='1') batches.schedule(undefined,'tmdb')
+            if (value && request.headers['x-noppa-saved']==='1') batches.schedule(undefined,'tmdb')
             json({configured:library.hasTmdbToken()})
           } catch { reject(400) }
         })
         return
       }
       // Accept archives only from the native picker, never a renderer path.
-      if (key==='install-model' && req.headers['x-noppa-import']===importKey) {
+      if (key==='install-model' && request.headers['x-noppa-import']===importKey) {
         const install=async()=>{
           let path=''
-          req.setEncoding('utf8')
-          for await (const chunk of req) {
+          request.setEncoding('utf8')
+          for await (const chunk of request) {
             path+=chunk
             if (path.length>4096) return reject(413)
           }
@@ -97,11 +97,11 @@ const server = createServer((req,res) => {
         return
       }
       // Only the native folder picker has the import capability.
-      if (key==='folder' && req.headers['x-noppa-import']===importKey) {
+      if (key==='folder' && request.headers['x-noppa-import']===importKey) {
         let folder=''
-        req.setEncoding('utf8')
-        req.on('data',chunk=>{folder+=chunk})
-        req.on('end',()=>{
+        request.setEncoding('utf8')
+        request.on('data',chunk=>{folder+=chunk})
+        request.on('end',()=>{
           if (scanning || cancel.signal.aborted) return reject(409)
           try {
             const source=library.add(folder)
@@ -114,9 +114,9 @@ const server = createServer((req,res) => {
         })
         return
       }
-      if (req.headers.origin !== origin) return reject(403)
+      if (request.headers.origin !== origin) return reject(403)
       if (key==='inference') {
-        const action=args.get('action'),budget=Number(args.get('budget'))
+        const action=queryParams.get('action'),budget=Number(queryParams.get('budget'))
         if (action!=='off' && (action!=='on' || !modelInstalled() ||
             !Number.isSafeInteger(budget) || budget<1 || budget>10000)) return reject(400)
         return json({...library.configureInference(action==='on',budget),installed:modelInstalled()})
@@ -128,8 +128,8 @@ const server = createServer((req,res) => {
         return
       }
       if (key==='batch') {
-        const source=args.get('source')!, provider=args.get('provider'), action=args.get('action')
-        if (!library.sources().some(s=>s.id===source) || (provider!=='bangumi' && provider!=='tmdb')) return reject(400)
+        const source=queryParams.get('source')!, provider=queryParams.get('provider'), action=queryParams.get('action')
+        if (!library.sources().some(sourceEntry=>sourceEntry.id===source) || (provider!=='bangumi' && provider!=='tmdb')) return reject(400)
         if (action==='scan') {
           if (scanning) return reject(409)
           scanning=library.scan(source,{signal:cancel.signal}).then(report=>{
@@ -156,15 +156,15 @@ const server = createServer((req,res) => {
         // never a remote URL or a filesystem path.
         const run=async()=>{
           let body=''
-          req.setEncoding('utf8')
-          for await (const chunk of req) {
+          request.setEncoding('utf8')
+          for await (const chunk of request) {
             body+=chunk
             if (body.length>8192) return reject(413)
           }
           const {action,item,source,provider,language,category,title,refresh,candidate,revision,previous,enable,rows}=JSON.parse(body)
           if (action==='localSelection') return json(await library.processReview(rows,cancel.signal))
           if (action==='retrySelection') return json(await library.processReview(rows,cancel.signal,{source,provider}))
-          if (!library.scrapeOptions(item).some(s=>s.id===source)) return reject(403)
+          if (!library.scrapeOptions(item).some(sourceEntry=>sourceEntry.id===source)) return reject(403)
           if (action==='title') {
             if (title===null) return json(library.unlock(item,revision,'title'))
             if (typeof title!=='string' || title.length>160) return reject(400)
@@ -177,7 +177,7 @@ const server = createServer((req,res) => {
           }
           if (action==='search' && typeof title==='string') {
             const ids=await library.lookup(item,source,provider,language,category,title,refresh,cancel.signal)
-            return json(library.review(item).filter(c=>ids.includes(String(c.id))).map(({id,title,external,reason})=>({id,title,external,reason})))
+            return json(library.review(item).filter(candidate=>ids.includes(String(candidate.id))).map(({id,title,external,reason})=>({id,title,external,reason})))
           }
           if (action==='apply') return json(await library.scrape(item,candidate,revision,previous,undefined,cancel.signal))
           reject(400)
@@ -187,23 +187,25 @@ const server = createServer((req,res) => {
         void task.finally(()=>pending.delete(task))
         return
       }
-      if (key === 'play') play(args.get('item')!,args.get('timeline')!,args.get('native') === '1')
-      else if (key !== engine?.key || !engine?.fact(args.get('kind')!,args.has('ms') ? Number(args.get('ms')) : undefined)) return reject(409)
+      // Engine events must belong to the current load; stale or malformed facts
+      // are rejected instead of advancing playback state.
+      if (key === 'play') play(queryParams.get('item')!,queryParams.get('timeline')!,queryParams.get('native') === '1')
+      else if (key !== engine?.key || !engine?.fact(queryParams.get('kind')!,queryParams.has('ms') ? Number(queryParams.get('ms')) : undefined)) return reject(409)
       return json(true)
     }
-    if (!['GET','HEAD'].includes(req.method!)) return reject(405)
+    if (!['GET','HEAD'].includes(request.method!)) return reject(405)
     if (key === 'state') return json({busy:!!controller,failed,load:engine?.describe()})
     if (key==='inference') return json({...library.inferenceStatus(),installed:modelInstalled()})
     if (key === 'credential') return json({configured:library.hasTmdbToken()})
     if (key==='art') {
-      const image=library.artwork(args.get('id')!)
+      const image=library.artwork(queryParams.get('id')!)
       if (!(image?.bytes instanceof Uint8Array)) return reject(404)
-      res.setHeader('Content-Type',String(image.mime))
-      res.setHeader('X-Content-Type-Options','nosniff')
-      res.end(image.bytes)
+      response.setHeader('Content-Type',String(image.mime))
+      response.setHeader('X-Content-Type-Options','nosniff')
+      response.end(image.bytes)
       return
     }
-    if (key==='items') return json(library.browse(args.get('section') || 'home',args.get('q') || '',Number(args.get('offset')))
+    if (key==='items') return json(library.browse(queryParams.get('section') || 'home',queryParams.get('q') || '',Number(queryParams.get('offset')))
       .map(({thumbnail,filename,cluster,...item})=>({...item,filename:basename(String(filename || '')),thumbnail:thumbnail ? basename(String(thumbnail)) : null})))
     if (key==='sources') return json(batches.sources())
     if (key==='jobs') {
@@ -214,31 +216,31 @@ const server = createServer((req,res) => {
       }
       return json(Array.from(counts,([name,state])=>({name,state})))
     }
-    if (key==='episodes') return json(library.episodes(args.get('item')!).map(({thumbnail,...row})=>({
+    if (key==='episodes') return json(library.episodes(queryParams.get('item')!).map(({thumbnail,...row})=>({
       ...row,thumbnail:thumbnail ? basename(String(thumbnail)) : null
     })))
     if (key==='details') {
-      const id=args.get('item')!
+      const id=queryParams.get('item')!
       const {bindings,timelines,item,locks}=library.detail(id)
       // Expose display metadata only. An asset's duration is not a logical runtime.
       const files=new Map()
       for (const binding of bindings) {
         if (files.has(binding.asset) && binding.availability!=='available') continue
         const streams=JSON.parse(String(binding.info || '{}')).streams || []
-        const video=streams.find((s:{codec_type:string})=>s.codec_type==='video')
+        const video=streams.find((streamInfo:{codec_type:string})=>streamInfo.codec_type==='video')
         files.set(binding.asset,{
           name:basename(String(binding.path || '')),available:binding.availability==='available',
           picture:video ? [video.width+' × '+video.height,video.codec_name].join(' · ') : '',
-          audio:streams.filter((s:{codec_type:string})=>s.codec_type==='audio').length,
-          subs:streams.filter((s:{codec_type:string})=>s.codec_type==='subtitle').length
+          audio:streams.filter((streamInfo:{codec_type:string})=>streamInfo.codec_type==='audio').length,
+          subs:streams.filter((streamInfo:{codec_type:string})=>streamInfo.codec_type==='subtitle').length
         })
       }
       const sources=library.scrapeOptions(id).map(({id,root,grants})=>({id,name:basename(String(root)),grants}))
       return json({files:[...files.values()],cuts:timelines.map(({id,label})=>({id,label})),
-        members:library.franchiseMembers(id),titleLocked:locks.some(l=>l.field==='title'),revision:item.revision,sources,tmdb:library.hasTmdbToken(),profile:library.presentation(id),...library.reviewState(id)})
+        members:library.franchiseMembers(id),titleLocked:locks.some(lock=>lock.field==='title'),revision:item.revision,sources,tmdb:library.hasTmdbToken(),profile:library.presentation(id),...library.reviewState(id)})
     }
-    if (modules.has(key)) { res.setHeader('Content-Type','text/javascript'); return res.end(modules.get(key)) }
-    if (key === 'renderer.js') { res.setHeader('Content-Type','text/javascript'); return res.end(renderer) }
+    if (modules.has(key)) { response.setHeader('Content-Type','text/javascript'); return response.end(modules.get(key)) }
+    if (key === 'renderer.js') { response.setHeader('Content-Type','text/javascript'); return response.end(renderer) }
     let file:string | undefined
     if (/^[a-f0-9-]{36}\.jpg$/.test(key)) file=join(dirname(dbPath),'noppa-thumbnails',key)
     if (key==='desktop.css') file=join(root,key)
@@ -249,20 +251,22 @@ const server = createServer((req,res) => {
     if (key === engine?.describe()?.media) file = engine?.request?.path
     if (!file || !existsSync(file)) return reject(404)
     const size = statSync(file).size
-    const range = byteRange(size,req.headers.range)
+    // Media elements issue range requests directly; serve only the requested bytes
+    // and advertise ranges so seeking works without loading the whole file.
+    const range = byteRange(size,request.headers.range)
     if (!range) return reject(416)
     const {start,end} = range
-    res.setHeader('Content-Type',new Map([['.css','text/css'],['.jpg','image/jpeg'],['.js','text/javascript'],['.html','text/html; charset=utf-8'],['.wasm','application/wasm'],['.mp4','video/mp4'],['.mkv','video/x-matroska']]).get(extname(file)) || 'application/octet-stream')
-    res.setHeader('Accept-Ranges','bytes')
-    res.setHeader('Content-Length',end-start+1)
-    if (req.headers.range) {
-      res.statusCode = 206
-      res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+size)
+    response.setHeader('Content-Type',new Map([['.css','text/css'],['.jpg','image/jpeg'],['.js','text/javascript'],['.html','text/html; charset=utf-8'],['.wasm','application/wasm'],['.mp4','video/mp4'],['.mkv','video/x-matroska']]).get(extname(file)) || 'application/octet-stream')
+    response.setHeader('Accept-Ranges','bytes')
+    response.setHeader('Content-Length',end-start+1)
+    if (request.headers.range) {
+      response.statusCode = 206
+      response.setHeader('Content-Range','bytes '+start+'-'+end+'/'+size)
     }
-    if (req.method === 'HEAD' || !size) return res.end()
+    if (request.method === 'HEAD' || !size) return response.end()
     const stream = createReadStream(file,range)
-    res.on('close',()=>stream.destroy())
-    stream.on('error',()=>res.destroy()).pipe(res)
+    response.on('close',()=>stream.destroy())
+    stream.on('error',()=>response.destroy()).pipe(response)
   } catch { reject(400) }
 })
 

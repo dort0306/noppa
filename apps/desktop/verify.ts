@@ -59,8 +59,8 @@ export async function verifyDetail() {
 }
 
 export async function verify(player:Tracks) {
-  const subs=get('subs') as HTMLSelectElement
-  const audio=get('audio') as HTMLSelectElement
+  const subtitleSelect=get('subs') as HTMLSelectElement
+  const audioSelect=get('audio') as HTMLSelectElement
   const canvas=get('comments') as HTMLCanvasElement
   await check('playing',()=>Number(player.currentTime)>400)
   if (location.search==='?details') {
@@ -73,18 +73,18 @@ export async function verify(player:Tracks) {
     key('KeyF')
     await check('exit fullscreen',()=>!document.fullscreenElement)
   }
-  await check('streams',()=>audio.length===2 && subs.length===2)
+  await check('streams',()=>audioSelect.length===2 && subtitleSelect.length===2)
   const initial=player.getSelectedAudioStreamId()
   key('KeyA')
-  await check('audio',()=>player.getSelectedAudioStreamId()!==initial && Number(audio.value)===player.getSelectedAudioStreamId())
+  await check('audio',()=>player.getSelectedAudioStreamId()!==initial && Number(audioSelect.value)===player.getSelectedAudioStreamId())
   key('KeyS')
-  await check('embedded',()=>subs.value!=='off' && Number(subs.value)===player.getSelectedSubtitleStreamId())
+  await check('embedded',()=>subtitleSelect.value!=='off' && Number(subtitleSelect.value)===player.getSelectedSubtitleStreamId())
   await check('embedded text',()=>get('video').innerText.includes('Embedded test'))
   upload('subFile','external.srt','1\n00:00:00,100 --> 00:00:19,000\nExternal test\n\n')
-  await check('external',()=>subs.length===3 && subs.selectedIndex===2 && Number(subs.value)===player.getSelectedSubtitleStreamId())
+  await check('external',()=>subtitleSelect.length===3 && subtitleSelect.selectedIndex===2 && Number(subtitleSelect.value)===player.getSelectedSubtitleStreamId())
   await check('external text',()=>get('video').innerText.includes('External test'))
   key('KeyS')
-  await check('subtitles off',()=>subs.value==='off')
+  await check('subtitles off',()=>subtitleSelect.value==='off')
   await check('text cleared',()=>!get('video').innerText.includes('External test'))
   upload('subFile','external.ass',`[Script Info]
 ScriptType: v4.00+
@@ -99,9 +99,9 @@ Style: Default,Arial,18,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.10,0:00:19.00,Default,,0,0,0,,ASS test
 `)
-  await check('ass text',()=>subs.length===4 && get('video').innerText.includes('ASS test'))
+  await check('ass text',()=>subtitleSelect.length===4 && get('video').innerText.includes('ASS test'))
   upload('xmlFile','test.xml','<i><d p="'+Number(player.currentTime)/1000+',5,24,16777215">Test</d></i>')
-  await check('overlay pixels',()=>!canvas.hidden && canvas.getContext('2d')!.getImageData(0,0,canvas.width,60).data.some(x=>x>0))
+  await check('overlay pixels',()=>!canvas.hidden && canvas.getContext('2d')!.getImageData(0,0,canvas.width,60).data.some(channel=>channel>0))
   key('KeyD')
   await check('overlay off',()=>!!canvas.hidden)
   key('KeyD')
@@ -112,9 +112,9 @@ Dialogue: 0,0:00:00.10,0:00:19.00,Default,,0,0,0,,ASS test
   const start=Number(player.currentTime)
   key('ArrowRight')
   await check('seek',()=>Number(player.currentTime)>start+4200)
-  await check('overlay expired',()=>!canvas.hidden && !canvas.getContext('2d')!.getImageData(0,0,canvas.width,60).data.some(x=>x>0))
+  await check('overlay expired',()=>!canvas.hidden && !canvas.getContext('2d')!.getImageData(0,0,canvas.width,60).data.some(channel=>channel>0))
   key('ArrowLeft')
-  await check('overlay restored',()=>Number(player.currentTime)<start+2000 && canvas.getContext('2d')!.getImageData(0,0,canvas.width,60).data.some(x=>x>0))
+  await check('overlay restored',()=>Number(player.currentTime)<start+2000 && canvas.getContext('2d')!.getImageData(0,0,canvas.width,60).data.some(channel=>channel>0))
   key('ArrowRight')
   await check('seek again',()=>Number(player.currentTime)>start+4200)
   key('ArrowUp')
@@ -148,7 +148,7 @@ export async function verifyProviders(offline:boolean) {
       await check(provider+' grant',()=>ready() && !get('reload').hasAttribute('disabled'))
       get('find').click()
       await check(provider+' candidates',()=>ready())
-      const hit=Array.from(get('candidates').children).find(el=>el.textContent?.includes(external))
+      const hit=Array.from(get('candidates').children).find(element=>element.textContent?.includes(external))
       if (!hit) {console.log('CHECK failed candidate');throw Error('No expected title')}
       hit.querySelector('button')!.click()
       await check(provider+' applied',()=>ready() && !dialog.open && image('poster'))
@@ -196,7 +196,7 @@ export async function verifyToken() {
 // The live fixture has two works and three movies, two of which must stay local.
 export async function verifyBatch() {
   const find=(selector:string)=>document.querySelector<HTMLElement>(selector)
-  const nav=(name:string)=>Array.from(get('sections').querySelectorAll('button')).find(b=>b.textContent===name)!.click()
+  const nav=(name:string)=>Array.from(get('sections').querySelectorAll('button')).find(button=>button.textContent===name)!.click()
   const tmdb='[data-provider="tmdb"] '
   nav('待确认')
   await check('initial queue',()=>document.querySelectorAll('.reviewItem').length===5)
@@ -256,7 +256,7 @@ export async function verifyBatch() {
   query.dispatchEvent(new Event('input'))
   get('find').click()
   await check('manual id lookup',()=>get('candidates').innerText.includes('movie:27205') && !(get('scrapeForm') as HTMLFieldSetElement).disabled)
-  const hit=Array.from(get('candidates').children).find(el=>el.textContent?.includes('movie:27205'))
+  const hit=Array.from(get('candidates').children).find(element=>element.textContent?.includes('movie:27205'))
   if (!hit) throw Error('Missing movie')
   hit.querySelector('button')!.click()
   await check('manual movie confirmation',()=>!get('scraper').hasAttribute('open') && get('credit').innerText.includes('movie:27205'))

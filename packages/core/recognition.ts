@@ -5,17 +5,17 @@ import type { DatabaseSync } from 'node:sqlite'
 import { atomic } from './schema.ts'
 
 /** Evidence offsets address the unmodified UTF-16 input, end exclusive. */
-function fallback(raw: string) {
-  const stem = raw.slice(0,raw.length-extname(raw).length)
+function fallback(rawFilename: string) {
+  const stem = rawFilename.slice(0,rawFilename.length-extname(rawFilename).length)
   const fields: {kind:string,value:string,start:number,end:number}[] = []
   const warnings: string[] = []
-  function add(kind:string,start:number,value:string) {
+  function addField(kind:string,start:number,value:string) {
     fields.push({kind,start,end:start+value.length,value})
   }
-  const group = /^\[([^\]]+)\]/u.exec(stem)
-  if (group) add('group',1,group[1])
+  const groupMatch = /^\[([^\]]+)\]/u.exec(stem)
+  if (groupMatch) addField('group',1,groupMatch[1])
   let end = stem.length
-  const start = group?.[0].length ?? 0
+  const start = groupMatch?.[0].length ?? 0
   for (const [kind,pattern] of [
     ['checksum',/\b[A-F0-9]{8}\b/giu],
     ['language',/\b(?:CHS|CHT|JP|JPN|ENG|GB|BIG5)(?:&(?:CHS|CHT|JP|JPN|ENG))*\b/giu],
@@ -26,140 +26,152 @@ function fallback(raw: string) {
   ] as const) {
     for (const hit of stem.matchAll(pattern)) {
       if (hit.index < start) continue
-      add(kind,hit.index,hit[0])
+      addField(kind,hit.index,hit[0])
       end = Math.min(end,hit.index)
     }
   }
-  const episode = /(?:^|[\s._\[-])(?:S(\d{1,3})E|EP?)?(\d{1,3})(?:\s*[-–~]\s*(\d{1,3}))?(?=$|[\s._\[\]-])/diu
+  const episodeMatch = /(?:^|[\s._\[-])(?:S(\d{1,3})E|EP?)?(\d{1,3})(?:\s*[-–~]\s*(\d{1,3}))?(?=$|[\s._\[\]-])/diu
     .exec(stem.slice(start))
-  if (episode && !/剧场版|劇場版/u.test(stem.slice(start,start+episode.index))) {
-    for (const [i,kind] of [[1,'season'],[2,'episode'],[3,'through']] as const) {
-      if (episode[i]) add(kind,start+episode.indices![i]![0],episode[i])
+  if (episodeMatch && !/剧场版|劇場版/u.test(stem.slice(start,start+episodeMatch.index))) {
+    for (const [captureGroup,kind] of [[1,'season'],[2,'episode'],[3,'through']] as const) {
+      if (episodeMatch[captureGroup])
+        addField(kind,start+episodeMatch.indices![captureGroup]![0],episodeMatch[captureGroup])
     }
-    if (episode[3]) warnings.push('range-needs-boundaries')
-    end = Math.min(end,start+episode.index)
+    if (episodeMatch[3]) warnings.push('range-needs-boundaries')
+    end = Math.min(end,start+episodeMatch.index)
   }
-  const roman = /\b(II|III|IV|V)[\s._-]*$/u.exec(stem.slice(start,end))
-  if (roman) {
-    add('season',start+roman.index,roman[1])
-    end = start+roman.index
+  const romanSeason = /\b(II|III|IV|V)[\s._-]*$/u.exec(stem.slice(start,end))
+  if (romanSeason) {
+    addField('season',start+romanSeason.index,romanSeason[1])
+    end = start+romanSeason.index
   }
   for (const hit of stem.slice(start,end).matchAll(/[^/|【】[\]]+/gu)) {
     const value = hit[0].replace(/^[\s._(-]+|[\s._(-]+$/gu,'')
-    if (value) add('title',start+hit.index+hit[0].indexOf(value),value)
+    if (value) addField('title',start+hit.index+hit[0].indexOf(value),value)
   }
-  if (!fields.some(f=>f.kind==='title')) warnings.push('unknown-title')
-  return {raw,version:'rules-1',fields,warnings}
+  if (!fields.some(field=>field.kind==='title')) warnings.push('unknown-title')
+  return {raw:rawFilename,version:'rules-1',fields,warnings}
 }
 
-function restorePrefix(raw:string,fields:ReturnType<typeof fallback>['fields'],local=fallback(raw)) {
+function restorePrefix(rawFilename:string,fields:ReturnType<typeof fallback>['fields'],
+  fallbackParse=fallback(rawFilename)) {
   let changed=false
   // Restore a contiguous numeric prefix only at a rule-confirmed title boundary.
   // Leave the original inference spans untouched for diagnostics.
   for (const field of fields) {
     if (field.kind!=='title' || !/^\p{L}/u.test(field.value)) continue
-    const prefix=local.fields.find(f=>f.kind==='title' && f.start<field.start &&
-      /^\d+$/.test(raw.slice(f.start,field.start)))
-    if (prefix) {
+    const prefixField=fallbackParse.fields.find(localField=>localField.kind==='title' &&
+      localField.start<field.start && /^\d+$/.test(rawFilename.slice(localField.start,field.start)))
+    if (prefixField) {
       changed=true
-      field.start=prefix.start
-      field.value=raw.slice(field.start,field.end)
+      field.start=prefixField.start
+      field.value=rawFilename.slice(field.start,field.end)
     }
   }
   return changed
 }
 
 /** Repair old projections on rescan without rerunning inference or modifying raw spans. */
-export function repairTitle(db:DatabaseSync,id:string,raw:string,json:string) {
-  const parsed=JSON.parse(json)
-  if (parsed.raw===raw && Array.isArray(parsed.fields) && restorePrefix(raw,parsed.fields))
-    recordParse(db,id,parsed)
+export function repairTitle(db:DatabaseSync,evidenceId:string,rawFilename:string,parsedJson:string) {
+  const parsedFilename=JSON.parse(parsedJson)
+  if (parsedFilename.raw===rawFilename && Array.isArray(parsedFilename.fields) &&
+      restorePrefix(rawFilename,parsedFilename.fields))
+    recordParse(db,evidenceId,parsedFilename)
 }
 
 /** Keep the original model spans for review, even when catalog safeguards override a guess. */
-export function parseFilename(raw:string) {
-  const local=fallback(raw)
+export function parseFilename(rawFilename:string) {
+  const fallbackParse=fallback(rawFilename)
   try {
-    const {spans,offsets}=infer(raw)
-    const kinds:Record<string,string>={SOURCE:'edition',SUBTITLE:'language',RESOLUTION:'technical',
+    const {spans:modelSpans,offsets:codePointOffsets}=infer(rawFilename)
+    const labelKinds:Record<string,string>={SOURCE:'edition',SUBTITLE:'language',RESOLUTION:'technical',
       VIDEO:'technical',AUDIO:'technical'}
-    const fields=spans.map(([a,b,label])=>{
-      const start=offsets[a],end=offsets[b]
+    const fields=modelSpans.map(([spanStart,spanEnd,label])=>{
+      const start=codePointOffsets[spanStart],end=codePointOffsets[spanEnd]
       if (start===undefined || end===undefined || end<=start) throw Error('Invalid span')
-      return {start,end,kind:kinds[label]??label.toLowerCase(),value:raw.slice(start,end)}
+      return {start,end,kind:labelKinds[label]??label.toLowerCase(),value:rawFilename.slice(start,end)}
     })
-    restorePrefix(raw,fields,local)
+    restorePrefix(rawFilename,fields,fallbackParse)
     // A release group, a movie ordinal and an episode range must never become an automatic match.
-    const group=local.fields.find(f=>f.kind==='group')
-    const range=local.warnings.includes('range-needs-boundaries')
-    const movie=/剧场版|劇場版/u.test(raw)
-    const safe=fields.filter(f=>!(f.kind==='title' && group && f.start<group.end) &&
-      !(f.kind==='episode' && (movie || range)) && !(range && f.kind==='title'))
-    for (const field of local.fields) {
-      if (!safe.some(f=>f.kind===field.kind) || range && field.kind==='title') safe.push(field)
+    const localGroup=fallbackParse.fields.find(field=>field.kind==='group')
+    const hasEpisodeRange=fallbackParse.warnings.includes('range-needs-boundaries')
+    const isMovie=/剧场版|劇場版/u.test(rawFilename)
+    const safeFields=fields.filter(field=>!(field.kind==='title' && localGroup && field.start<localGroup.end) &&
+      !(field.kind==='episode' && (isMovie || hasEpisodeRange)) && !(hasEpisodeRange && field.kind==='title'))
+    for (const fallbackField of fallbackParse.fields) {
+      if (!safeFields.some(field=>field.kind===fallbackField.kind) ||
+          hasEpisodeRange && fallbackField.kind==='title') safeFields.push(fallbackField)
     }
-    return {raw,version:processor,fields:safe,warnings:local.warnings,spans}
+    return {raw:rawFilename,version:processor,fields:safeFields,warnings:fallbackParse.warnings,spans:modelSpans}
   } catch {
-    local.warnings.push('rc1-unavailable')
-    return local
+    fallbackParse.warnings.push('rc1-unavailable')
+    return fallbackParse
   }
 }
 
 /** Recompute display values without changing identity or clearing other field locks. */
 export function refresh(db:DatabaseSync,item:string) {
-  const locks = Object.fromEntries(db.prepare('SELECT field,value FROM locks WHERE item=?')
-    .all(item).map(r=>[String(r.field),JSON.parse(String(r.value))]))
-  const confirmed = db.prepare('SELECT * FROM candidates WHERE item=? AND id=?').get(item,locks.match ?? null)
+  const fieldLocks = Object.fromEntries(db.prepare('SELECT field,value FROM locks WHERE item=?')
+    .all(item).map(lockRow=>[String(lockRow.field),JSON.parse(String(lockRow.value))]))
+  const confirmedCandidate = db.prepare('SELECT * FROM candidates WHERE item=? AND id=?')
+    .get(item,fieldLocks.match ?? null)
   // Explicitly created items and multi-file cuts have no unambiguous default filename.
-  const local = db.prepare(`SELECT c.* FROM candidates c JOIN items i ON i.id=c.item
+  const localCandidate = db.prepare(`SELECT c.* FROM candidates c JOIN items i ON i.id=c.item
     JOIN evidence e ON c.evidence=e.id JOIN locations l USING(source,path,asset)
     JOIN bindings b ON b.asset=e.asset AND b.item=i.id
     WHERE c.item=? AND c.provider='local' AND i.recognition!='manual'
       AND (SELECT count(*) FROM bindings WHERE item=i.id)=1
     ORDER BY c.rowid DESC LIMIT 1`).get(item)
   // An online projection expires when its local parse or provider object changes.
-  const verified=local && db.prepare(`SELECT c.title FROM candidates c JOIN items i ON i.id=c.item
+  const verifiedCandidate=localCandidate && db.prepare(`SELECT c.title FROM candidates c JOIN items i ON i.id=c.item
     JOIN presentations p ON p.owner=coalesce(i.work,i.id) AND p.external=c.external
       AND p.provider=json_extract(c.reason,'$[1]')
     WHERE c.item=? AND c.provider='verified' AND json_extract(c.reason,'$[0]')=?
-    ORDER BY c.rowid DESC LIMIT 1`).get(item,local.id)
-  const original = JSON.parse(String(db.prepare('SELECT original FROM items WHERE id=?').get(item)!.original))
+    ORDER BY c.rowid DESC LIMIT 1`).get(item,localCandidate.id)
+  const originalProjection = JSON.parse(String(db.prepare('SELECT original FROM items WHERE id=?').get(item)!.original))
+  // Locks win over confirmed, verified and local projections in that order.
   db.prepare('UPDATE items SET title=?,season=?,episode=? WHERE id=?').run(
-    locks.title ?? confirmed?.title ?? verified?.title ?? local?.title ?? original.title,
-    locks.season ?? confirmed?.season ?? local?.season ?? null,
-    locks.episode ?? confirmed?.episode ?? local?.episode ?? original.episode,item)
+    fieldLocks.title ?? confirmedCandidate?.title ?? verifiedCandidate?.title ??
+      localCandidate?.title ?? originalProjection.title,
+    fieldLocks.season ?? confirmedCandidate?.season ?? localCandidate?.season ?? null,
+    fieldLocks.episode ?? confirmedCandidate?.episode ?? localCandidate?.episode ?? originalProjection.episode,item)
 }
 
-export function recordParse(db:DatabaseSync,id:string,parsed:ReturnType<typeof parseFilename>) {
-  db.prepare('UPDATE evidence SET raw=?,parsed=? WHERE id=?').run(parsed.raw,JSON.stringify(parsed),id)
-  const value = (kind:string) => parsed.fields.find(f=>f.kind===kind)?.value
-  const title = value('title')
+export function recordParse(db:DatabaseSync,evidenceId:string,parsedFilename:ReturnType<typeof parseFilename>) {
+  db.prepare('UPDATE evidence SET raw=?,parsed=? WHERE id=?').run(parsedFilename.raw,JSON.stringify(parsedFilename),evidenceId)
+  const parsedFieldValue = (kind:string) => parsedFilename.fields.find(field=>field.kind===kind)?.value
+  const title = parsedFieldValue('title')
   if (!title) return
-  const season = value('season')
-  const roman=['I','II','III','IV','V'].indexOf(season??'')
-  const number=roman>=0?roman+1:season?.match(/\d+/)?.[0]
-  const episode=value('episode')?.match(/^(?:EP?)?(\d{1,4})$/i)?.[1]
-  for (const row of db.prepare(`SELECT DISTINCT i.id,i.revision FROM evidence e JOIN bindings b ON b.asset=e.asset
-    JOIN items i ON i.id=b.item WHERE e.id=?`).all(id)) {
-    db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),row.id,id,'local',
-      null,null,title,number==null?null:Number(number),value('through') || !episode ? null : Number(episode),
-      JSON.stringify([parsed.version,...parsed.warnings]),row.revision)
+  const seasonValue = parsedFieldValue('season')
+  const romanIndex=['I','II','III','IV','V'].indexOf(seasonValue??'')
+  const seasonNumber=romanIndex>=0?romanIndex+1:seasonValue?.match(/\d+/)?.[0]
+  const episodeNumber=parsedFieldValue('episode')?.match(/^(?:EP?)?(\d{1,4})$/i)?.[1]
+  for (const affectedItem of db.prepare(`SELECT DISTINCT i.id,i.revision FROM evidence e JOIN bindings b ON b.asset=e.asset
+    JOIN items i ON i.id=b.item WHERE e.id=?`).all(evidenceId)) {
+    db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),affectedItem.id,evidenceId,
+      'local',null,null,title,seasonNumber==null?null:Number(seasonNumber),
+      parsedFieldValue('through') || !episodeNumber ? null : Number(episodeNumber),
+      JSON.stringify([parsedFilename.version,...parsedFilename.warnings]),affectedItem.revision)
     // Automatic parses never choose between competing files or overwrite a manual choice.
     if (db.prepare(`SELECT 1 FROM items i JOIN bindings b ON b.item=i.id
-      WHERE i.id=? AND i.recognition!='manual' GROUP BY i.id HAVING count(*)=1`).get(row.id)) {
-      refresh(db,String(row.id))
+      WHERE i.id=? AND i.recognition!='manual' GROUP BY i.id HAVING count(*)=1`).get(affectedItem.id)) {
+      refresh(db,String(affectedItem.id))
     }
   }
 }
 
-export function correct(db:DatabaseSync,item:string,expected:number,field:string,value:unknown,unlock=false) {
+export function correct(db:DatabaseSync,item:string,expectedRevision:number,field:string,value:unknown,unlock=false) {
   return atomic(db,()=>{
-    const current = db.prepare('SELECT revision FROM items WHERE id=?').get(item)
-    if (!current || current.revision!==expected) throw Error('Revision conflict '+current?.revision)
+    const currentItem = db.prepare('SELECT revision FROM items WHERE id=?').get(item)
+    if (!currentItem || currentItem.revision!==expectedRevision) throw Error('Revision conflict '+currentItem?.revision)
     if (!['match','title','season','episode'].includes(field)) throw Error('Unknown field')
+    // Unlocking removes only the selected lock. Unlocking is still a revisioned
+    // write so a concurrent edit cannot be silently overwritten by stale UI state.
     if (unlock) db.prepare('DELETE FROM locks WHERE item=? AND field=?').run(item,field)
     else {
       if (field==='match') {
+        // A match lock must reference a candidate backed by evidence from the
+        // same item; accepting an arbitrary candidate ID would cross identities.
         if (typeof value!=='string' || !db.prepare(`SELECT 1 FROM candidates c JOIN evidence e ON c.evidence=e.id
           JOIN locations l USING(source,path,asset) JOIN bindings b ON b.asset=e.asset
           WHERE c.id=? AND c.item=? AND b.item=c.item`).get(value,item)) throw Error('Wrong candidate')
@@ -169,6 +181,6 @@ export function correct(db:DatabaseSync,item:string,expected:number,field:string
     }
     refresh(db,item)
     db.prepare('UPDATE items SET revision=revision+1 WHERE id=?').run(item)
-    return {revision:expected+1}
+    return {revision:expectedRevision+1}
   })
 }

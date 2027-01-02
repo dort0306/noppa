@@ -17,11 +17,13 @@ export function scheduler(library:Library) {
     }
   }
   function start(source:string,provider:Provider,attempt=0,rechecking=false) {
-    if (!rechecking && !library.scrapeRules().some(r=>r.source===source && r.provider===provider)) throw Error('Unavailable')
+    if (!rechecking && !library.scrapeRules().some(rule=>rule.source===source && rule.provider===provider)) throw Error('Unavailable')
     stop(source,provider)
     const task:Task={source,provider,state:'queued',controller:new AbortController()}
     tasks.set(source+provider,task)
     tail=tail.then(async()=>{
+      // A queued task may have been stopped or superseded while waiting behind
+      // another task; never start work after its controller was aborted.
       if (task.controller.signal.aborted) return
       task.state='running'
       try {
@@ -31,7 +33,7 @@ export function scheduler(library:Library) {
         if (!task.controller.signal.aborted) task.state='complete'
       } catch {
         if (task.controller.signal.aborted) return
-        const rule=library.scrapeRules().find(r=>r.source===source && r.provider===provider)
+        const rule=library.scrapeRules().find(candidateRule=>candidateRule.source===source && candidateRule.provider===provider)
         const delay=Number(rule?.until_ms)-Date.now()
         // Release the serial runner during Retry-After. Never retry a 401 sentinel,
         // a revoked grant, or a timer too large for Node to represent safely.
@@ -39,7 +41,7 @@ export function scheduler(library:Library) {
           task.state='waiting'
           const timer=setTimeout(()=>{
             if (task.controller.signal.aborted) return
-            if (library.scrapeRules().some(r=>r.source===source && r.provider===provider))
+            if (library.scrapeRules().some(candidateRule=>candidateRule.source===source && candidateRule.provider===provider))
               start(source,provider,attempt+1,rechecking)
             else task.state='cancelled'
           },delay)
@@ -56,11 +58,11 @@ export function scheduler(library:Library) {
   }
   function sources() {
     const rules=library.scrapeRules()
-    return library.sources().map(s=>({
-      id:s.id,name:basename(String(s.root)),state:s.state,
+    return library.sources().map(source=>({
+      id:source.id,name:basename(String(source.root)),state:source.state,
       providers:['bangumi','tmdb'].map(provider=>{
-        const rule=rules.find(r=>r.source===s.id && r.provider===provider)
-        const task=tasks.get(String(s.id)+provider)
+        const rule=rules.find(candidateRule=>candidateRule.source===source.id && candidateRule.provider===provider)
+        const task=tasks.get(String(source.id)+provider)
         return {provider,allowed:!!rule,automatic:!!rule?.automatic,paused:Number(rule?.until_ms)>Date.now(),
           missing:provider==='tmdb' && !library.hasTmdbToken(),state:task?.state,progress:task?.progress}
       })

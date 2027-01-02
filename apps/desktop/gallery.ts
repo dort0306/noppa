@@ -19,17 +19,17 @@ const button=(id:string)=>get(id) as HTMLButtonElement
 const search=get('search') as HTMLInputElement
 const list=get('list')
 type Row=Media & {id:string,revision:number,franchise:string|null,workTitle:string|null,issue:string|null,episodeCount:number,work:string|null,filename:string,continuing:number,position_ms:number,watched:number,thumbnail:string,score:number|null,poster:string|null}
-function element(tag:string,text:string,parent:HTMLElement,cls='') {
-  const el=document.createElement(tag)
-  el.textContent=text
-  el.className=cls
-  parent.append(el)
-  return el
+function element(tag:string,text:string,parent:HTMLElement,className='') {
+  const child=document.createElement(tag)
+  child.textContent=text
+  child.className=className
+  parent.append(child)
+  return child
 }
 async function data<T>(url:string):Promise<T> {
-  const r=await fetch(url)
-  if (!r.ok) throw Error('Unavailable')
-  return r.json()
+  const response=await fetch(url)
+  if (!response.ok) throw Error('Unavailable')
+  return response.json()
 }
 export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<void>) {
   let page=0,section='home',generation=0,rows=false
@@ -39,11 +39,13 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
     get('player').hidden=!player
   }
   function panel(title:string,description:string) {
-    const div=element('div','',list,'panel')
-    element('h3',title,div)
-    element('p',description,div)
+    const container=element('div','',list,'panel')
+    element('h3',title,container)
+    element('p',description,container)
   }
   async function render() {
+    // A newer render invalidates older responses; each async continuation checks
+    // the ticket before mutating the DOM so stale sections cannot overwrite it.
     const version=++generation
     button('prev').disabled=button('next').disabled=true
     const query=search.value.trim()
@@ -78,9 +80,9 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
       const all=element('button','全选本页',bar)
       const scope=element('select','',bar) as HTMLSelectElement
       scope.setAttribute('aria-label','重试媒体源与资料源')
-      for (const source of sources) for (const p of source.providers) {
-        if (p.allowed && !p.paused && !p.missing)
-          scope.add(new Option(source.name+' · '+source.id.slice(0,6)+' · '+p.provider,source.id+':'+p.provider))
+      for (const source of sources) for (const provider of source.providers) {
+        if (provider.allowed && !provider.paused && !provider.missing)
+          scope.add(new Option(source.name+' · '+source.id.slice(0,6)+' · '+provider.provider,source.id+':'+provider.provider))
       }
       if (!scope.length) scope.add(new Option('请先在媒体源授权',''))
       const retry=element('button','重试所选',bar) as HTMLButtonElement
@@ -88,11 +90,11 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
       const note=element('small','',bar)
       let busy=false
       update=()=>{
-        const n=chosen().length
-        all.textContent=n===boxes.size?'取消全选':'全选本页'
-        retry.disabled=busy || !n || !scope.value
-        local.disabled=busy || !n
-        note.textContent=busy?'处理中…':'已选 '+n+' 项 · 只重试指定媒体源内的条目'
+        const selectedCount=chosen().length
+        all.textContent=selectedCount===boxes.size?'取消全选':'全选本页'
+        retry.disabled=busy || !selectedCount || !scope.value
+        local.disabled=busy || !selectedCount
+        note.textContent=busy?'处理中…':'已选 '+selectedCount+' 项 · 只重试指定媒体源内的条目'
       }
       all.onclick=()=>{
         const select=chosen().length!==boxes.size
@@ -108,6 +110,7 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
           if (!response.ok) throw Error()
           const result=await response.json()
           if (version!==generation) return
+          // Resolving every item on a later page would leave that page empty.
           if (rows.length===items.length && page) page--
           await render()
           get('notice').textContent=action==='localSelection'?'已保留本地信息 · '+rows.length+' 项':

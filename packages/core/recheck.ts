@@ -9,21 +9,23 @@ import type {BatchProgress} from './batch.ts'
 
 /** Source-scoped aliases only. Never use the query itself as evidence of a match. */
 function aliases(db:DatabaseSync,source:string,provider:Provider) {
-  const byId=new Map<string,{names:Set<string>,years:Set<string>}>()
-  for (const row of db.prepare(`SELECT key,hits FROM search_cache
+  const byProviderId=new Map<string,{aliases:Set<string>,years:Set<string>}>()
+  for (const cacheRow of db.prepare(`SELECT key,hits FROM search_cache
     WHERE json_extract(key,'$[0]')=? AND json_extract(key,'$[1]')=?`).iterate(source,provider)) {
-    const category=provider==='bangumi'?'subject':JSON.parse(String(row.key))[2]
-    for (const hit of JSON.parse(String(row.hits)) as Hit[]) {
-      const id=category+':'+hit.id
-      const entry=byId.get(id)??{names:new Set<string>(),years:new Set<string>()}
+    // The cache key owns the category namespace; provider IDs are only unique
+    // within a category, so never compare bare numeric IDs across providers.
+    const category=provider==='bangumi'?'subject':JSON.parse(String(cacheRow.key))[2]
+    for (const hit of JSON.parse(String(cacheRow.hits)) as Hit[]) {
+      const externalId=category+':'+hit.id
+      const aliasEntry=byProviderId.get(externalId)??{aliases:new Set<string>(),years:new Set<string>()}
       const date=hit.date || hit.first_air_date || hit.release_date
-      if (typeof date==='string' && /^\d{4}/.test(date)) entry.years.add(date.slice(0,4))
+      if (typeof date==='string' && /^\d{4}/.test(date)) aliasEntry.years.add(date.slice(0,4))
       for (const name of [hit.name,hit.title,hit.name_cn,hit.original_name,hit.original_title])
-        if (typeof name==='string') entry.names.add(name)
-      byId.set(id,entry)
+        if (typeof name==='string') aliasEntry.aliases.add(name)
+      byProviderId.set(externalId,aliasEntry)
     }
   }
-  return byId
+  return byProviderId
 }
 
 /** Use cached evidence first, then request only the existing provider ID. Never replace
@@ -31,109 +33,118 @@ function aliases(db:DatabaseSync,source:string,provider:Provider) {
 export async function recheck(db:DatabaseSync,source:string,provider:Provider,signal:AbortSignal,
   progress:(state:BatchProgress)=>void,selection?:ReadonlyMap<string,number>,request?:typeof fetch) {
   await worker(db,signal,source)
-  const rows=db.prepare(`SELECT i.id,i.revision,i.title,i.episode,i.season,p.id presentation,
+  const recheckRows=db.prepare(`SELECT i.id,i.revision,i.title,i.episode,i.season,p.id presentation,
       p.external,p.language,p.title name,p.released FROM items i JOIN presentations p ON p.owner=coalesce(i.work,i.id)
     WHERE i.archived=0 AND p.provider=? AND EXISTS(SELECT 1 FROM bindings b JOIN locations l ON b.asset=l.asset
       WHERE b.item=i.id AND l.source=?)`).all(provider,source)
-    .filter(r=>!selection || selection.get(String(r.id))===r.revision)
-  const cache=aliases(db,source,provider)
-  const grant=()=>db.prepare('SELECT token,until_ms FROM grants WHERE source=? AND provider=?').get(source,provider)
-  const auth=grant()?.token
-  const credential=provider==='tmdb'?tmdbToken(db):undefined
-  const authorized=()=>!!auth && grant()?.token===auth &&
-    (provider!=='tmdb' || (!!credential && credential===tmdbToken(db)))
-  const failures=new Set<string>()
-  const direct=db.prepare('SELECT hits,fetched FROM search_cache WHERE key=?')
-  const state:BatchProgress & {corrected:number}={total:rows.length,processed:0,matched:0,corrected:0,skipped:0,review:0,failed:0}
+    .filter(itemRow=>!selection || selection.get(String(itemRow.id))===itemRow.revision)
+  const cachedAliases=aliases(db,source,provider)
+  const readGrant=()=>db.prepare('SELECT token,until_ms FROM grants WHERE source=? AND provider=?').get(source,provider)
+  const grantToken=readGrant()?.token
+  const tmdbCredential=provider==='tmdb'?tmdbToken(db):undefined
+  // Offline rechecks may use cached evidence. A direct lookup additionally needs
+  // the original grant token and, for TMDB, the same credential as at batch start.
+  const isAuthorized=()=>!!grantToken && readGrant()?.token===grantToken &&
+    (provider!=='tmdb' || (!!tmdbCredential && tmdbCredential===tmdbToken(db)))
+  const failedLookupKeys=new Set<string>()
+  const readDirectCache=db.prepare('SELECT hits,fetched FROM search_cache WHERE key=?')
+  const state:BatchProgress & {corrected:number}={total:recheckRows.length,processed:0,matched:0,corrected:0,skipped:0,review:0,failed:0}
   progress({...state})
-  const valid=db.prepare(`SELECT 1 FROM items i JOIN presentations p ON p.owner=coalesce(i.work,i.id)
+  const isStillValid=db.prepare(`SELECT 1 FROM items i JOIN presentations p ON p.owner=coalesce(i.work,i.id)
     WHERE i.id=? AND i.revision=? AND i.archived=0 AND i.recognition!='manual' AND p.id=? AND i.title IS ?
       AND (SELECT count(*) FROM bindings WHERE item=i.id)=1
       AND NOT EXISTS(SELECT 1 FROM locks WHERE item=i.id)
       AND NOT EXISTS(SELECT 1 FROM local_only WHERE item=i.id)`)
-  const generation=()=>db.prepare('SELECT token FROM inference_grant').get()?.token
-  const token=generation()
-  for (const row of rows) {
+  const inferenceGeneration=()=>db.prepare('SELECT token FROM inference_grant').get()?.token
+  const inferenceToken=inferenceGeneration()
+  for (const itemRow of recheckRows) {
     if (signal.aborted) break
-    const item=String(row.id)
+    const itemId=String(itemRow.id)
     try {
-      const input=localInput(db,item,source)
-      const current=()=>!signal.aborted && !!valid.get(item,row.revision,row.presentation,row.title)
-        && localInput(db,item,source)?.id===input?.id && generation()===token
-      if (!input || !current()) {state.skipped++;continue}
-      const parsed=JSON.parse(String(input.parsed))
-      const fields=parsed.fields as {kind:string,value:string}[]
-      const year=fields.find(f=>f.kind==='year')?.value
-      const external=String(row.external)
-      const saved=cache.get(external)
-      const options=new Set([String(row.name),...saved?.names??[]])
-      const match=(value:string)=>Array.from(options,n=>checkedTitle({id:0,name:n},value,parsed)).find(Boolean)
-      const range=fields.some(f=>f.kind==='through') || row.episode!==input.episode || row.season!==input.season
-      const cachedYear=saved?.years.size===1?[...saved.years][0]:''
-      let released=String(row.released || cachedYear)
-      let title=match(String(input.title))
-      if (!title && row.title!==input.title && db.prepare(`SELECT 1 FROM candidates WHERE item=?
+      const localCandidate=localInput(db,itemId,source)
+      const isCurrent=()=>!signal.aborted && !!isStillValid.get(itemId,itemRow.revision,itemRow.presentation,itemRow.title)
+        && localInput(db,itemId,source)?.id===localCandidate?.id && inferenceGeneration()===inferenceToken
+      if (!localCandidate || !isCurrent()) {state.skipped++;continue}
+      const parsedFilename=JSON.parse(String(localCandidate.parsed))
+      const parsedFields=parsedFilename.fields as {kind:string,value:string}[]
+      const parsedYear=parsedFields.find(field=>field.kind==='year')?.value
+      const externalId=String(itemRow.external)
+      const savedAliases=cachedAliases.get(externalId)
+      // The saved provider title is always evidence; cached aliases only add
+      // alternatives from the same source/provider namespace.
+      const knownTitleOptions=new Set([String(itemRow.name),...savedAliases?.aliases??[]])
+      const matchTitle=(value:string)=>Array.from(knownTitleOptions,
+        alias=>checkedTitle({id:0,name:alias},value,parsedFilename)).find(Boolean)
+      const rangeIsAmbiguous=parsedFields.some(field=>field.kind==='through') ||
+        itemRow.episode!==localCandidate.episode || itemRow.season!==localCandidate.season
+      const cachedYear=savedAliases?.years.size===1?[...savedAliases.years][0]:''
+      let released=String(itemRow.released || cachedYear)
+      let matchedTitle=matchTitle(String(localCandidate.title))
+      if (!matchedTitle && itemRow.title!==localCandidate.title && db.prepare(`SELECT 1 FROM candidates WHERE item=?
           AND provider='verified' AND title=? AND external=? AND json_extract(reason,'$[0]')=?
-          AND json_extract(reason,'$[1]')=?`).get(item,row.title,row.external,input.id,provider))
-        title=match(String(row.title))
+          AND json_extract(reason,'$[1]')=?`).get(itemId,itemRow.title,itemRow.external,localCandidate.id,provider))
+        matchedTitle=matchTitle(String(itemRow.title))
 
       // Validate the stored namespace before using the direct lookup. A complete
       // but inconclusive response is reused for a day, including across restarts.
-      const parts=(provider==='tmdb'?/^(tv|movie):([1-9]\d{0,9})$/:/^(subject):([1-9]\d{0,9})$/).exec(external)
-      let online=false,detail=false
-      if (!range && parts && (!title || (year && !released.startsWith(year)))) {
-        const category=parts[1]==='movie'?'movie':'tv'
-        const language=String(row.language || 'zh-CN')
-        const id=Number(parts[2])
-        const key=detailKey(source,provider,category,language,id)
-        let record=direct.get(key)
-        if (authorized() && (!record || Date.now()-Number(record.fetched)>86400000)) {
-          if (Number(grant()?.until_ms)>Date.now()) throw Error('Provider paused')
-          if (failures.has(key)) {state.failed++;continue}
-          online=true
+      const externalParts=(provider==='tmdb'?/^(tv|movie):([1-9]\d{0,9})$/:/^(subject):([1-9]\d{0,9})$/).exec(externalId)
+      let fetchedOnline=false,fetchedDetail=false
+      if (!rangeIsAmbiguous && externalParts && (!matchedTitle ||
+          (parsedYear && !released.startsWith(parsedYear)))) {
+        const category=externalParts[1]==='movie'?'movie':'tv'
+        const language=String(itemRow.language || 'zh-CN')
+        const providerId=Number(externalParts[2])
+        const cacheKey=detailKey(source,provider,category,language,providerId)
+        let detailRecord=readDirectCache.get(cacheKey)
+        if (isAuthorized() && (!detailRecord || Date.now()-Number(detailRecord.fetched)>86400000)) {
+          if (Number(readGrant()?.until_ms)>Date.now()) throw Error('Provider paused')
+          if (failedLookupKeys.has(cacheKey)) {state.failed++;continue}
+          fetchedOnline=true
           try {
-            await search(db,item,source,provider,language,category,request,true,signal,undefined,'#'+id,undefined,
-              ()=>current() && authorized())
-            record=direct.get(key)
-            if (!record) throw Error('Missing provider detail')
+            await search(db,itemId,source,provider,language,category,request,true,signal,undefined,
+              '#'+providerId,undefined,()=>isCurrent() && isAuthorized())
+            detailRecord=readDirectCache.get(cacheKey)
+            if (!detailRecord) throw Error('Missing provider detail')
             state.supplemented=(state.supplemented??0)+1
           } catch (error) {
-            if (!current() || !authorized()) {state.skipped++;continue}
-            failures.add(key)
+            if (!isCurrent() || !isAuthorized()) {state.skipped++;continue}
+            failedLookupKeys.add(cacheKey)
             throw error
           }
         }
-        if (record) {
-          const hit=(JSON.parse(String(record.hits)) as Hit[]).find(h=>h.id===id)
+        if (detailRecord) {
+          const hit=(JSON.parse(String(detailRecord.hits)) as Hit[]).find(candidate=>candidate.id===providerId)
           if (hit) {
-            detail=true
+            fetchedDetail=true
             released=hit.date || hit.first_air_date || hit.release_date || released
             for (const name of [hit.name,hit.name_cn,hit.title,hit.original_name,hit.original_title])
-              if (name) options.add(name)
-            title??=match(String(input.title))
+              if (name) knownTitleOptions.add(name)
+            matchedTitle??=matchTitle(String(localCandidate.title))
           }
         }
       }
-      let reason=range?'季集或文件范围需核对':year && !released.startsWith(year)?'年份不符或缺失':''
+      let reviewReason=rangeIsAmbiguous?'季集或文件范围需核对':
+        parsedYear && !released.startsWith(parsedYear)?'年份不符或缺失':''
       // Local inference is the last automated check against the combined aliases.
-      if (!reason && !title && token) {
-        const suggestion=await enhance(db,item,source,signal,undefined,true)
-        if (suggestion.title) title=match(suggestion.title)
+      if (!reviewReason && !matchedTitle && inferenceToken) {
+        const suggestion=await enhance(db,itemId,source,signal,undefined,true)
+        if (suggestion.title) matchedTitle=matchTitle(suggestion.title)
       }
-      if (!title && !reason) reason=detail?'补查后片名仍与本地证据不符':'缓存片名与本地证据不符'
+      if (!matchedTitle && !reviewReason) reviewReason=fetchedDetail?'补查后片名仍与本地证据不符':'缓存片名与本地证据不符'
       atomic(db,()=>{
-        if (!current() || (online && !authorized())) {state.skipped++;return}
-        if (reason || !title) {
+        if (!isCurrent() || (fetchedOnline && !isAuthorized())) {state.skipped++;return}
+        if (reviewReason || !matchedTitle) {
           db.prepare('INSERT OR REPLACE INTO match_reviews VALUES(?,?,?,?,?,?)')
-            .run(item,source,provider,row.revision,'复核 · '+reason,'[]')
+            .run(itemId,source,provider,itemRow.revision,'复核 · '+reviewReason,'[]')
           state.review++
           return
         }
-        db.prepare('DELETE FROM match_reviews WHERE item=? AND source=? AND provider=?').run(item,source,provider)
-        if (title!==row.title) {
+        db.prepare('DELETE FROM match_reviews WHERE item=? AND source=? AND provider=?').run(itemId,source,provider)
+        if (matchedTitle!==itemRow.title) {
           db.prepare("INSERT INTO candidates VALUES(?,?,?,'verified',?,?,?,NULL,NULL,?,?)")
-            .run(randomUUID(),item,input.evidence,row.external,row.language,title,JSON.stringify([input.id,provider]),row.revision)
-          refresh(db,item)
+            .run(randomUUID(),itemId,localCandidate.evidence,itemRow.external,itemRow.language,matchedTitle,
+              JSON.stringify([localCandidate.id,provider]),itemRow.revision)
+          refresh(db,itemId)
           state.corrected++
         }
         state.matched++
@@ -145,7 +156,7 @@ export async function recheck(db:DatabaseSync,source:string,provider:Provider,si
       await new Promise(resolve=>setImmediate(resolve))
     }
   }
-  if (state.failed && !signal.aborted && authorized() && Number(grant()?.until_ms)>Date.now())
+  if (state.failed && !signal.aborted && isAuthorized() && Number(readGrant()?.until_ms)>Date.now())
     throw Error('Provider paused')
   return state
 }
