@@ -139,6 +139,7 @@ const server = createServer((req,res) => {
           return
         }
         if (action==='run') batches.start(source,provider)
+        else if (action==='recheck') batches.start(source,provider,0,true)
         else if (action==='stop') batches.stop(source,provider)
         else if (action==='auto' || action==='manual') {
           library.automatic(source,provider,action==='auto')

@@ -6,7 +6,7 @@ import {checkedTitle,search,tmdbToken,type Provider} from './metadata.ts'
 import {worker} from './jobs.ts'
 import {atomic} from './schema.ts'
 
-export type BatchProgress={total:number,processed:number,matched:number,review:number,skipped:number,failed:number}
+export type BatchProgress={corrected?:number,total:number,processed:number,matched:number,review:number,skipped:number,failed:number}
 export function rules(db:DatabaseSync) {
   return db.prepare(`SELECT g.source,g.provider,g.until_ms,
     EXISTS(SELECT 1 FROM auto_scrape a WHERE a.source=g.source AND a.provider=g.provider) automatic
@@ -23,8 +23,8 @@ export function automatic(db:DatabaseSync,source:string,provider:Provider,enable
 
 export function reviewState(db:DatabaseSync,item:string) {
   const rows=db.prepare(`SELECT r.* FROM match_reviews r JOIN items i ON i.id=r.item AND i.revision=r.revision
-    WHERE r.item=? AND NOT EXISTS(SELECT 1 FROM presentations p WHERE p.owner=coalesce(i.work,i.id)
-      AND p.provider=r.provider) ORDER BY r.rowid DESC`).all(item)
+    WHERE r.item=? AND (r.reason LIKE '复核 · %' OR NOT EXISTS(SELECT 1 FROM presentations p WHERE p.owner=coalesce(i.work,i.id)
+      AND p.provider=r.provider)) ORDER BY r.rowid DESC`).all(item)
   return {localOnly:!!db.prepare('SELECT 1 FROM local_only WHERE item=?').get(item),
     reviews:rows.map(r=>({...r,candidates:JSON.parse(String(r.candidates)).map((id:string)=>
       db.prepare('SELECT id,title,external,reason FROM candidates WHERE id=? AND item=?').get(id,item)).filter(Boolean)}))}

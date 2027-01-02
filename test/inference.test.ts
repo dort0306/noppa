@@ -192,3 +192,25 @@ test('AI06: signed offline import, verified UTF-16 evidence, damaged upgrade and
     assert.equal((await lib.enhance(next,source)).status,'unavailable')
     assert.equal(lib.review(next).length,count)
   })
+
+test('offline recheck uses the installed model only after a cached title mismatch',
+  {skip:!process.env.NOPPA_TEST_INSTALLED_MODEL},async t=>{
+    const {lib,db,source,ids:[item]}=await fixture(t)
+    // Simulate an old truncated projection without changing the underlying raw evidence.
+    db.prepare("UPDATE candidates SET title='ample' WHERE item=? AND provider='local'").run(item)
+    db.prepare("UPDATE items SET title='ample' WHERE id=?").run(item)
+    db.prepare("INSERT INTO presentations VALUES('old',?,'tmdb','tv:1','en-US','Example',NULL,'',NULL,NULL,NULL,NULL)").run(item)
+    const run=()=>lib.recheck(source,'tmdb',new AbortController().signal,()=>{})
+    assert.equal((await run()).review,1)
+    assert.equal(lib.detail(item).item.title,'ample')
+    lib.configureInference(true,2)
+    const result=await run()
+    assert.equal(result.corrected,1,JSON.stringify({result,review:db.prepare('SELECT state FROM title_reviews').all()}))
+    assert.equal(lib.detail(item).item.title,'Example')
+    assert.equal(lib.reviewState(item).reviews.length,0)
+    assert.equal(lib.inferenceStatus().remaining,1)
+    assert.equal((await run()).corrected,0)
+    assert.equal(lib.inferenceStatus().remaining,1)
+    lib.configureInference(false)
+    assert.equal((await run()).review,0)
+  })

@@ -13,6 +13,7 @@ import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { scan } from './scanner.ts'
 import { presentation, scrape, scrapeOptions } from './artwork.ts'
+import {recheck} from './recheck.ts'
 import { automatic, batch, reviewState, rules, setLocalOnly, type BatchProgress } from './batch.ts'
 
 // Derived only for navigation. Prefer explicit works, then provider IDs across
@@ -86,7 +87,7 @@ export class Library {
         CASE WHEN $section='series' THEN coalesce(f.id,si.cluster) ELSE i.id END AS cluster,
         f.title AS franchise,w.title AS workTitle,m.ordinal AS memberOrder,
         (SELECT r.reason FROM match_reviews r WHERE r.item=i.id AND r.revision=i.revision
-          AND NOT EXISTS(SELECT 1 FROM presentations m WHERE m.owner=coalesce(i.work,i.id) AND m.provider=r.provider)
+          AND (r.reason LIKE '复核 · %' OR NOT EXISTS(SELECT 1 FROM presentations m WHERE m.owner=coalesce(i.work,i.id) AND m.provider=r.provider))
           ORDER BY r.rowid DESC LIMIT 1) AS issue,
         (SELECT poster FROM presentations WHERE owner=coalesce(i.work,i.id) AND poster IS NOT NULL ORDER BY rowid DESC LIMIT 1) AS poster,
         (SELECT score FROM presentations WHERE owner=coalesce(i.work,i.id) AND score IS NOT NULL ORDER BY rowid DESC LIMIT 1) AS score,
@@ -216,6 +217,9 @@ export class Library {
   batch(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void,request?:typeof fetch) {
     return batch(this.db,source,provider,signal,progress,request)
   }
+  recheck(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void) {
+    return recheck(this.db,source,provider,signal,progress)
+  }
   /** Only operate on the current revision of still-pending rows from one page.
    * A local-only decision applies atomically. Online retries also recheck after I/O. */
   async processReview(rows:{id:string,revision:number}[],signal:AbortSignal,
@@ -229,7 +233,7 @@ export class Library {
         AND NOT EXISTS(SELECT 1 FROM local_only WHERE item=i.id)
         AND (NOT EXISTS(SELECT 1 FROM presentations WHERE owner=coalesce(i.work,i.id))
           OR EXISTS(SELECT 1 FROM match_reviews r WHERE r.item=i.id AND r.revision=i.revision
-            AND NOT EXISTS(SELECT 1 FROM presentations WHERE owner=coalesce(i.work,i.id) AND provider=r.provider)))`)
+            AND (r.reason LIKE '复核 · %' OR NOT EXISTS(SELECT 1 FROM presentations WHERE owner=coalesce(i.work,i.id) AND provider=r.provider))))`)
       for (const {id,revision} of rows) {
         if (!pending.get(id,revision)) throw Error('Stale review')
         if (!target) {
@@ -239,7 +243,19 @@ export class Library {
       }
     })
     if (!target) return {processed:rows.length}
-    return batch(this.db,target.source,target.provider,signal,()=>{},request,selection)
+    // A previously scraped conflict must not be silently skipped by the
+    // normal batch checkpoint or force a new lookup for an existing object.
+    const saved=this.db.prepare(`SELECT 1 FROM items i JOIN presentations p ON p.owner=coalesce(i.work,i.id)
+      WHERE i.id=? AND p.provider=?`)
+    const cached=new Map([...selection].filter(([id])=>saved.get(id,target.provider)))
+    for (const id of cached.keys()) selection.delete(id)
+    if (!cached.size) return batch(this.db,target.source,target.provider,signal,()=>{},request,selection)
+    const result=await recheck(this.db,target.source,target.provider,signal,()=>{},cached)
+    if (selection.size && !signal.aborted) {
+      const online=await batch(this.db,target.source,target.provider,signal,()=>{},request,selection)
+      for (const key of ['total','processed','matched','review','failed','skipped'] as const) result[key]+=online[key]
+    }
+    return result
   }
 
   reviewState(item:string) {return reviewState(this.db,item)}

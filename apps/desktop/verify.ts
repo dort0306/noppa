@@ -268,5 +268,7 @@ export async function verifyBatch() {
   await check('batch skipped all',()=>!!find(tmdb+'small')?.innerText.includes('跳过 5'))
   find(tmdb+'[data-action="revoke"]')!.click()
   await check('automatic revoked',()=>!!find(tmdb+'[data-action="grant"]'))
+  find(tmdb+'[data-action="recheck"]')!.click()
+  await check('offline recheck',()=>!!find(tmdb+'small')?.innerText.includes('已核对 3'))
   console.log('desktop-pass')
 }

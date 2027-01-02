@@ -132,6 +132,8 @@ export async function scrape(db:DatabaseSync,item:string,candidate:string,revisi
       clean(subject.date || subject.first_air_date || subject.release_date,10),score,
       typeof votes==='number' && Number.isSafeInteger(votes) && votes>=0?votes:null,
       save(front) || old?.poster || null,save(wide) || old?.backdrop || null)
+    // A new explicit selection resolves outstanding checks for this provider.
+    db.prepare('DELETE FROM match_reviews WHERE item=? AND provider=?').run(item,provider)
     if (correction) {
       // Keep provenance separate from the original parse. Publication and display
       // refresh share the same transaction and the final grant/revision check.

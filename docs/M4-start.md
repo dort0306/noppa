@@ -194,3 +194,9 @@ Windows 验证使用 npm.cmd run typecheck、npm.cmd test、./test/desktop-batch
 通过校验的标题作为 verified 候选与资料同时保存，关联原始解析和资料编号。原始文件名、模型输出、手工锁定、已匹配资料的跳过策略保持不变。手工应用资料仍不自动更名。旧库中已有该服务资料的条目不会被本流程批量覆盖。
 
 Windows 临时库真实 TMDB 测试中，16bit的感动 ANOTHER LAYER 匹配成功，breaking.bad S01E01 的基础标题 breaking 经候选原名和本地片段核对后恢复为 Breaking Bad。./test/desktop-batch.ps1 通过。npm.cmd run typecheck 通过，npm.cmd test 共 98 项，83 通过、15 跳过。模拟详情冲突、集数越界及手工覆盖恢复通过。未对 Bangumi 做本轮真实联网复测。
+
+## 已刮削条目的缓存复核
+
+媒体源 → 对应服务 → 复核已刮削。每次针对一个媒体源和一个资料服务，离线读取已保存的作品资料、同源搜索结果中的原名与译名，按服务和外部编号核对。无需开启联网授权。对有充分证据的标题保存独立 verified 候选，保留原解析、资料编号、图片、季集、绑定和进度。人工锁定、手工建立、仅保留本地和多文件条目跳过。缓存矛盾可进入待确认，选择重试已刮削条目时再次使用缓存。必要时可从详情主动联网搜索。任务支持取消，已完成的条目逐项提交。
+
+Windows 验证使用 npm.cmd run typecheck、npm.cmd test 和 ./test/desktop-batch.ps1。100 项中 84 通过、16 跳过，类型检查通过。Electron 临时库验证了 Qwen 默认关闭、开关切换、TMDB 刮削及撤销授权后离线核对三项。真实 CPU 模型按 inference-integration.md 单独测试，模拟截断旧标题，核对并纠正后重复运行不消耗新额度。一次并行测试未产生修正，原因未确认，随后增加内存不足时的预检查并单独复测通过。未对用户媒体库执行批量修改。

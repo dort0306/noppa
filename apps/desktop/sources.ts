@@ -1,6 +1,6 @@
 type ProviderState={
   provider:string,allowed:boolean,automatic:boolean,paused:boolean,missing:boolean,state?:string,
-  progress?:{total:number,processed:number,matched:number,review:number,failed:number,skipped:number}
+  progress?:{corrected?:number,total:number,processed:number,matched:number,review:number,failed:number,skipped:number}
 }
 type Source={id:string,name:string,state:string,providers:ProviderState[]}
 const states:Record<string,string>={online:'在线',offline:'离线',new:'未扫描',failed:'失败，请检查授权、令牌和网络',
@@ -24,7 +24,7 @@ export async function sourceCards(list:HTMLElement,valid:()=>boolean,jobs:boolea
       parent.appendChild(el)
       return el
     }
-    if (!jobs) node(fragment,'p','每个媒体源单独授权。批量匹配会发送解析出的片名和类型。开启自动匹配会立即运行，此后每次完整扫描结束再运行。不会覆盖已保存资料。')
+    if (!jobs) node(fragment,'p','每个媒体源单独授权。批量匹配会发送解析出的片名和类型。开启自动匹配会立即运行，此后每次完整扫描结束再运行。复核已刮削仅使用本地缓存，自动更正有证据的标题，跳过人工更正。')
     if (!jobs && !sources.length) node(fragment,'p','请先添加媒体源。')
     for (const source of sources) {
       if (jobs && !source.providers.some(p=>p.state)) continue
@@ -61,10 +61,13 @@ export async function sourceCards(list:HTMLElement,valid:()=>boolean,jobs:boolea
           action(bar,p.provider,p.automatic?'manual':'auto',p.automatic?'关闭自动匹配':'开启自动匹配',!p.automatic && (!p.allowed||p.missing||p.paused||busy))
         }
         if (busy) action(bar,p.provider,'stop','取消任务')
-        else action(bar,p.provider,'run','批量匹配',!p.allowed||p.missing||p.paused)
+        else {
+          action(bar,p.provider,'run','批量匹配',!p.allowed||p.missing||p.paused)
+          action(bar,p.provider,'recheck','复核已刮削')
+        }
         const progress=p.progress
         const text=[p.missing?'请在设置中保存 TMDB 令牌':p.paused?'授权暂停，请检查令牌或稍后重试':'',
-          p.state?states[p.state]:'',progress?progress.processed+'/'+progress.total+'　已匹配 '+progress.matched+'　待确认 '+progress.review+'　跳过 '+progress.skipped+'　失败 '+progress.failed:''].filter(Boolean)
+          p.state?states[p.state]:'',progress?progress.processed+'/'+progress.total+(progress.corrected==null?'　已匹配 '+progress.matched:'　已核对 '+progress.matched+'　已更正 '+progress.corrected)+'　待确认 '+progress.review+'　跳过 '+progress.skipped+'　失败 '+progress.failed:''].filter(Boolean)
         node(group,'small',text.join(' · '))
       }
     }
