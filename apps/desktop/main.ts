@@ -22,7 +22,12 @@ const modules = new Map(['danmaku.ts','controls.ts','gallery.ts','online.ts','de
   [name,stripTypeScriptTypes(readFileSync(join(root,name),'utf8'))]))
 const renderer = stripTypeScriptTypes(readFileSync(join(root,'renderer.ts'),'utf8'))
 const dbPath=resolve(process.env.NOPPA_DB || join(homedir(),'.noppa','library.sqlite'))
+// The component is per Windows user. Consent belongs to the library.
+if (process.platform==='win32' && process.env.LOCALAPPDATA)
+  process.env.NOPPA_INFERENCE_STORE??=join(process.env.LOCALAPPDATA,'Noppa','inference')
 const library = new Library(dbPath)
+const modelInstalled=()=>!!process.env.NOPPA_INFERENCE_STORE &&
+  existsSync(join(process.env.NOPPA_INFERENCE_STORE,'active.json'))
 const batches=scheduler(library)
 const importKey=randomUUID()
 const cancel=new AbortController()
@@ -75,6 +80,22 @@ const server = createServer((req,res) => {
         })
         return
       }
+      // Accept archives only from the native picker, never a renderer path.
+      if (key==='install-model' && req.headers['x-noppa-import']===importKey) {
+        const install=async()=>{
+          let path=''
+          req.setEncoding('utf8')
+          for await (const chunk of req) {
+            path+=chunk
+            if (path.length>4096) return reject(413)
+          }
+          json(await library.installInference(path,cancel.signal))
+        }
+        const task=install().catch(()=>reject(400))
+        pending.add(task)
+        void task.finally(()=>pending.delete(task))
+        return
+      }
       // Only the native folder picker has the import capability.
       if (key==='folder' && req.headers['x-noppa-import']===importKey) {
         let folder=''
@@ -94,6 +115,12 @@ const server = createServer((req,res) => {
         return
       }
       if (req.headers.origin !== origin) return reject(403)
+      if (key==='inference') {
+        const action=args.get('action'),budget=Number(args.get('budget'))
+        if (action!=='off' && (action!=='on' || !modelInstalled() ||
+            !Number.isSafeInteger(budget) || budget<1 || budget>10000)) return reject(400)
+        return json({...library.configureInference(action==='on',budget),installed:modelInstalled()})
+      }
       if (key==='validate-token') {
         const task=library.validateTmdbToken().then(json,()=>reject(400))
         pending.add(task)
@@ -165,6 +192,7 @@ const server = createServer((req,res) => {
     }
     if (!['GET','HEAD'].includes(req.method!)) return reject(405)
     if (key === 'state') return json({busy:!!controller,failed,load:engine?.describe()})
+    if (key==='inference') return json({...library.inferenceStatus(),installed:modelInstalled()})
     if (key === 'credential') return json({configured:library.hasTmdbToken()})
     if (key==='art') {
       const image=library.artwork(args.get('id')!)

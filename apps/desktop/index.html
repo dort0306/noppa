@@ -14,6 +14,12 @@
 <label>读取访问令牌<input type="password" id="tmdbToken" maxlength="1200" autocomplete="off" placeholder="输入令牌，已保存的内容不会回显"></label>
 <nav><button id="saveToken" class="primary">保存令牌</button><button id="validateToken">联网验证</button><button id="clearToken">删除令牌</button><output id="tokenState"></output></nav>
 <hr>
+<h3>Qwen 辅助识别</h3>
+<label><input type="checkbox" id="qwen" disabled> 启用本地 Qwen 标题复核</label>
+<p>默认关闭。在本机复核带发布组的文件名，以及与缓存资料不符的旧标题，仅经资料验证后自动更正。联网刮削仍需媒体源授权。关闭后保留组件和历史结果。</p>
+<nav id="modelActions"><button id="installModel">导入签名组件 ZIP</button><label>本轮上限 <input type="number" id="modelBudget" min="1" max="10000" value="100"></label><button id="renewModel">重置额度</button></nav>
+<output id="modelState"></output>
+<hr>
 <h3>弹幕</h3><p>填写 danmu_api 部署根地址，可包含令牌路径。仅本机回环地址支持 HTTP。</p>
 <label>弹幕服务器 API 地址<input id="address" type="password" autocomplete="off" maxlength="1200" placeholder="https://example.com/token"></label>
 <label><input type="checkbox" id="auto"> 播放时自动匹配</label>

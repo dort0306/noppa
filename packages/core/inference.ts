@@ -26,11 +26,14 @@ function ensure(value:unknown):asserts value {
   if (!value) throw Error('Invalid local inference data')
 }
 
+/** Conservative CPU runtime floor in bytes, checked again at launch. */
+export const enoughMemory=()=>freemem()>=1536*1024**2
+
 /** Only the private, single-writer offline store may supply an executable. */
 function store() {
   const root=process.env.NOPPA_INFERENCE_STORE
   ensure(root && /^[a-z]:[\\/]/i.test(root) && process.platform==='win32' &&
-    process.arch==='x64' && freemem()>=1536*1024**2)
+    process.arch==='x64' && enoughMemory())
   return root
 }
 

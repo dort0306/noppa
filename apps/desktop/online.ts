@@ -11,7 +11,44 @@ export async function invoke<T>(action:string,data?:unknown):Promise<T> {
   return response
 }
 
+// Importing a component does not authorize it to read filenames.
+async function modelSettings() {
+  const toggle=input('qwen'),budget=input('modelBudget'),state=get('modelState')
+  const install=input('installModel'),renew=input('renewModel')
+  async function sync(action='') {
+    install.disabled=renew.disabled=toggle.disabled=true
+    let notice=''
+    try {
+      if (action==='install') {
+        state.textContent='正在校验组件并自检…'
+        const result=await invoke<{status:string}|false>('install-model')
+        if (result && result.status!=='ready') notice=result.status==='disk-full'?'空间不足。':'导入失败，请检查签名包和运行环境。'
+        action=''
+      }
+      const response=await fetch('inference'+(action?'?'+new URLSearchParams({action,budget:action==='on'?budget.value:'0'}):''),
+        {method:action?'POST':'GET'})
+      if (!response.ok) throw Error()
+      const model=await response.json()
+      toggle.checked=model.enabled
+      toggle.disabled=!model.installed && !model.enabled
+      renew.disabled=!model.enabled || !model.installed
+      state.textContent=notice+(model.installed?'已安装 '+model.bundle:'未安装组件')+' · '+
+        (!model.enabled?'已关闭':model.paused?'连续失败，已暂停，请检查组件后重置额度':
+          model.remaining?'已开启，剩余 '+model.remaining+' 次':'额度已用尽，请重置')+
+        (model.enabled && model.lowMemory?' · 可用内存不足 1536 MiB，暂缓新推理':'')
+    } catch {
+      if (action) {await sync();state.textContent+=' · 操作失败，请检查额度（1–10000）'}
+      else state.textContent='无法读取组件状态。'
+    } finally {install.disabled=false}
+  }
+  toggle.onchange=()=>sync(toggle.checked?'on':'off')
+  renew.onclick=()=>sync('on')
+  install.onclick=()=>sync('install')
+  await sync()
+}
+
 export async function settings() {
+  void modelSettings()
   const token=input('tmdbToken')
   async function configure(action:string) {
     const value=token.value.trim()

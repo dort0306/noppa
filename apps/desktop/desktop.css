@@ -142,3 +142,6 @@ dialog::backdrop{background:#000a}
 .reviewItem{display:flex;align-items:center;gap:10px}
 .reviewItem input{width:18px;height:18px;flex:none;accent-color:var(--accent)}
 .reviewItem .tile{flex:1;min-width:0}
+#modelActions{flex-wrap:wrap}
+#modelActions label{margin:0}
+#modelBudget{width:100px}

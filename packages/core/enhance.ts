@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { atomic } from './schema.ts'
-import { bundle, runtime, localReview, type Reviewer, type Outcome } from './inference.ts'
+import { bundle, runtime, enoughMemory, localReview, type Reviewer, type Outcome } from './inference.ts'
 
-const policy='release-group-1'
+const defaultPolicy='release-group-1'
 export function inferenceStatus(db:DatabaseSync) {
   const grant=db.prepare('SELECT remaining,failures FROM inference_grant').get()
   return {enabled:!!grant,remaining:Number(grant?.remaining??0),paused:Number(grant?.failures)>=2,
-    bundle,policy}
+    bundle,policy:defaultPolicy,lowMemory:!enoughMemory()}
 }
 
 /** A new explicit authorization rotates the generation, including on re-enable. */
@@ -35,13 +35,17 @@ type Decision={status:string,title?:string,id?:string}
 
 /** This incremental policy never resamples a batch or reuses another filename's boundaries. */
 export async function enhance(db:DatabaseSync,item:string,source:string,signal=new AbortController().signal,
-  review:Reviewer=localReview):Promise<Decision> {
+  review:Reviewer=localReview,cacheMismatch=false):Promise<Decision> {
   const input=localInput(db,item,source)
   if (!input || input.archived || input.locked) return {status:'ineligible'}
   const raw=String(input.raw)
   const parsed=JSON.parse(String(input.parsed))
   const fields:Field[]=parsed.fields
-  if (!fields.some(f=>f.kind==='group')) return {status:'low-risk'}
+  // A mismatch against an already selected provider title is a distinct reason
+  // to review even plain filenames. Reuse any release-group result first.
+  const grouped=fields.some(f=>f.kind==='group')
+  if (!grouped && !cacheMismatch) return {status:'low-risk'}
+  const policy=grouped?defaultPolicy:'cache-mismatch-1'
   if (parsed.raw!==raw || !raw || /[\\/:\0]/u.test(raw) || !raw.isWellFormed()) return {status:'invalid'}
   if (signal.aborted) return {status:'cancelled'}
   const revision=Number(input.currentRevision)
@@ -65,6 +69,9 @@ export async function enhance(db:DatabaseSync,item:string,source:string,signal=n
       id:String(previous.id),title:previous.title==null?undefined:String(previous.title)}
     if (Number(grant.failures)>=2) return {status:'paused'}
     if (!grant.remaining) return {status:'budget'}
+    // A transient memory shortage must not spend a review or trip the failure
+    // threshold. Cached suggestions above remain usable.
+    if (review===localReview && !enoughMemory()) return {status:'low-memory'}
     if (db.prepare("SELECT 1 FROM title_reviews WHERE state='running'").get()) return {status:'busy'}
     if (previous) db.prepare('DELETE FROM title_reviews WHERE id=?').run(previous.id)
     db.prepare('UPDATE inference_grant SET remaining=remaining-1').run()
@@ -101,7 +108,7 @@ export async function enhance(db:DatabaseSync,item:string,source:string,signal=n
       else if (result.spans.length!==1 || fields.some(f=>f.kind!=='title' && span.start<f.end && f.start<span.end)
         || span.value.length>160 || span.value===raw || span.value!==raw.slice(span.start,span.end)) status='conflict'
       else {
-        // Store a separate suggestion. Only explicit confirmation can change the displayed title.
+        // Store a separate suggestion. Automatic corrections also require independent provider evidence.
         title=span.value
         suggestion=randomUUID()
         db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(suggestion,item,input.evidence,

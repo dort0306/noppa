@@ -113,7 +113,7 @@ export function checkedTitle(hit:Hit,title:string,parsed:ParsedTitle):string|und
 /** Search with validated filename evidence or an explicitly submitted title.
  * Scanning and browsing never trigger a provider request. */
 export async function search(db:DatabaseSync,item:string,source:string,provider:Provider,
-  language:string,category:'tv'|'movie'='tv',request=networkFetch,refresh=false,signal?:AbortSignal,review?:Reviewer,manual?:string) {
+  language:string,category:'tv'|'movie'='tv',request=networkFetch,refresh=false,signal?:AbortSignal,review?:Reviewer,manual?:string,onQuery?:(title:string)=>void) {
   if (!['zh-CN','ja-JP','en-US'].includes(language) || !['tv','movie'].includes(category)) throw Error('Invalid filters')
   const grant = () => db.prepare('SELECT * FROM grants WHERE source=? AND provider=? AND until_ms<=?')
     .get(source,provider,Date.now())
@@ -143,6 +143,7 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
   const parsed:ParsedTitle=manual===undefined?JSON.parse(String(input.parsed)):{raw:'',fields:[]}
   const fields=parsed.fields
   const title = manual?.trim() ?? decision?.title ?? String(input.title)
+  onQuery?.(title)
   const year = fields.find(f=>f.kind==='year')?.value
   if (!title || title.length>160 || /[\\/\0]/.test(title) || (manual===undefined && (title.includes(':') ||
       (!decision?.title && !fields.some(f=>f.kind==='title' && f.value===title))))) throw Error('Unsafe title')

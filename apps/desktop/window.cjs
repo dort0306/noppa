@@ -114,10 +114,11 @@ async function register(win,smoke) {
         fs.renameSync(file+'.tmp',file)
         return true
       }
-      if (action==='folder' && !smoke) {
-        const selection=await dialog.showOpenDialog(win,{properties:['openDirectory']})
+      if ((action==='folder' || action==='install-model') && !smoke) {
+        const selection=await dialog.showOpenDialog(win,action==='folder'?{properties:['openDirectory']}:
+          {properties:['openFile'],filters:[{name:'Noppa Qwen CPU',extensions:['zip']}]})
         if (selection.canceled) return false
-        const response=await networkFetch(new URL('folder',process.env.NOPPA_WINDOW_URL),{
+        const response=await networkFetch(new URL(action,process.env.NOPPA_WINDOW_URL),{
           method:'POST',body:selection.filePaths[0],headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY}
         })
         if (!response.ok) throw Error()

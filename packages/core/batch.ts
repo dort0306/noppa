@@ -95,7 +95,13 @@ export async function batch(db:DatabaseSync,source:string,provider:Provider,sign
           Number(db.prepare('SELECT count(*) n FROM bindings WHERE item=?').get(item)?.n)!==1) {
         hold('季集或文件范围需核对');continue
       }
-      const ids=await search(db,item,source,provider,'zh-CN',row.episode==null?'movie':'tv',fetchDetail,!!selection,signal)
+      // Validate the same title that was actually searched, including a local
+      // model suggestion. Disabling the model invalidates outstanding results.
+      const generation=()=>db.prepare('SELECT token FROM inference_grant').get()?.token
+      const model=generation()
+      let query=String(input.title)
+      const ids=await search(db,item,source,provider,'zh-CN',row.episode==null?'movie':'tv',
+        fetchDetail,!!selection,signal,undefined,undefined,title=>{query=title})
       if (!current()) continue
       const candidates=ids.map(id=>db.prepare('SELECT id,reason FROM candidates WHERE item=? AND id=?').get(item,id)!)
       const exact=candidates.filter(c=>!/(title differs|year conflict|year unknown)/.test(String(c.reason)))
@@ -105,7 +111,7 @@ export async function batch(db:DatabaseSync,source:string,provider:Provider,sign
       }
       // A sibling can be locked while artwork is in flight. Recheck inside publication.
       class Conflict extends Error {}
-      const live=()=>current() && localInput(db,item,source)?.id===input.id
+      const live=()=>current() && generation()===model && localInput(db,item,source)?.id===input.id
       try {
         await scrape(db,item,String(exact[0].id),revision,'',fetchDetail,signal,live,subject=>{
           // Recheck the live detail even when the search came from an older cache.
@@ -118,7 +124,7 @@ export async function batch(db:DatabaseSync,source:string,provider:Provider,sign
                 (season && season.episode_count>0 && Number(row.episode)>season.episode_count))
               throw new Conflict('季集超出 TMDB 收录范围')
           }
-          const title=checkedTitle(subject,String(input.title),parsed)
+          const title=checkedTitle(subject,query,parsed)
           if (!title) throw new Conflict('详情片名与本地证据不符')
           if (title!==input.title) return {title,local:String(input.id)}
         })

@@ -206,6 +206,13 @@ export async function verifyBatch() {
   find('.reviewActions button:last-of-type')!.click()
   await check('batch local only',()=>document.querySelectorAll('.reviewItem').length===3)
   nav('设置')
+  await check('model initially disabled',()=>get('modelState').innerText.includes('已关闭') && !(get('qwen') as HTMLInputElement).checked)
+  if (get('modelState').innerText.includes('已安装')) {
+    get('qwen').click()
+    await check('model enabled',()=>get('modelState').innerText.includes('剩余 100'))
+    get('qwen').click()
+    await check('model disabled',()=>get('modelState').innerText.includes('已关闭'))
+  }
   await check('credential available',()=>get('tokenState').textContent==='使用环境变量')
   get('validateToken').click()
   await check('credential accepted',()=>get('tokenState').textContent==='验证通过')
