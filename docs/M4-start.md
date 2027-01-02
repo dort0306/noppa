@@ -115,13 +115,12 @@ npm.cmd run typecheck
 npm.cmd test
 node --test test/artwork.test.ts
 $env:NOPPA_LIVE='bangumi,tmdb'
-$env:NODE_USE_ENV_PROXY='1'
 node --test test/providers-real.test.ts
 .\test\desktop-providers.ps1
 .\test\desktop-tracks.ps1 -Details
 ~~~
 
-真实接口测试需在执行环境提供 TMDB 凭据。按需使用已有代理。桌面脚本只使用临时库和公开测试片名，设置 NOPPA_DETAIL_CAPTURE=1 可将缓存重启后的画面写至 .temp/test-profile.png。默认套件 83 项中 68 通过、15 跳过，类型检查通过。模拟中断 v10 到 v11 的迁移、坏图、授权撤销、过期回写和离线缓存。未升级用户的真实目录库。
+真实接口测试需在执行环境提供 TMDB 凭据。Windows 自动使用系统代理。桌面脚本只使用临时库和公开测试片名，设置 NOPPA_DETAIL_CAPTURE=1 可将缓存重启后的画面写至 .temp/test-profile.png。默认套件 83 项中 68 通过、15 跳过，类型检查通过。模拟中断 v10 到 v11 的迁移、坏图、授权撤销、过期回写和离线缓存。未升级用户的真实目录库。
 
 公开样本《葬送的芙莉莲》实际搜索和详情下载 2/2 通过。Bangumi subject:400602 返回封面、234 字符简介和 8.5 分，没有独立背景。TMDB tv:209867 返回海报、背景、122 字符简介和 8.811 分。一次复测未在短超时内获得 Bangumi 候选，调整单次请求时限至 15 秒后复测通过。Windows 隐藏 Electron 窗口验证授权、选取候选、两家海报及简介切换、评分、横图和媒体库海报。撤销授权、移除测试环境的 TMDB 凭据并重启后再查缓存通过。没有物理断网。双季四集播放回归通过，停止于 8367 毫秒。未实测其他平台、真实电影和大规模图片缓存。
 
@@ -150,11 +149,30 @@ npm.cmd run typecheck
 npm.cmd test
 node --test test/batch.test.ts
 .\test\desktop-token.ps1
-$env:NODE_USE_ENV_PROXY='1'
 .\test\desktop-batch.ps1
 .\test\desktop-providers.ps1
 ~~~
 
-按需使用已有代理。后两项须提供真实 NOPPA_TMDB_TOKEN。令牌持久化用隔离目录和占位值，真实在线验证和批量操作使用环境变量。隐藏 Electron 窗口、合成库，无用户原始收藏写入。测试基于公开片名，线上结果可能变化。实测葬送的芙莉莲两集归为一张剧集卡片，保持两集可选。无年份 Inception 进入待确认，选中 movie:27205 后消失。重跑跳过三条已有资料，撤权关闭自动任务。另测两家服务手动刮削和重启后离线展示。未实测 Bangumi 全流程批量任务、其他平台或大规模真实收藏。
+Windows 自动使用系统代理。后两项须提供真实 NOPPA_TMDB_TOKEN。令牌持久化用隔离目录和占位值，真实在线验证和批量操作使用环境变量。隐藏 Electron 窗口、合成库，无用户原始收藏写入。测试基于公开片名，线上结果可能变化。实测葬送的芙莉莲两集归为一张剧集卡片，保持两集可选。无年份 Inception 进入待确认，选中 movie:27205 后消失。重跑跳过三条已有资料，撤权关闭自动任务。另测两家服务手动刮削和重启后离线展示。未实测 Bangumi 全流程批量任务、其他平台或大规模真实收藏。
 
 类型检查通过。自动化测试共 88 项，73 通过、15 跳过、0 失败。模拟重复匹配、401 后更换令牌、429 限速保留、取消、撤权及下载期间同作品另一集被锁定。未保存真实令牌到用户配置。
+
+## Windows 系统代理
+
+更新依赖后在仓库根目录运行 npm.cmd ci。Windows 访问 TMDB、Bangumi、图片服务和在线弹幕时使用当前用户的 Internet 选项，不再要求额外设置代理环境变量。仅 Windows 启用，此实现不改变操作系统、其他进程或全局 fetch 的代理。渲染页只连接本地媒体服务。代理路由与是否允许某个服务使用明文 HTTP 是两个独立条件，弹幕服务仍要求 HTTPS，回环地址例外。
+
+首次访问某个协议、主机和端口时，使用系统 Windows PowerShell 调用 [.NET Framework GetSystemWebProxy](https://learn.microsoft.com/en-us/dotnet/api/system.net.webrequest.getsystemwebproxy?view=netframework-4.8.1) 获取用户代理及绕过规则。只提交目标源，不传 URL 路径、搜索参数或令牌。每个进程缓存路由 60 秒。系统返回 DIRECT 时显式直连；代理解析和连接失败不擅自回退到公网直连。设置中的 TMDB 联网验证区分代理读取失败、代理请求失败、认证失败和限速。Windows PowerShell 被禁用、需要交互认证的代理和 SOCKS 专用配置可能不可用。
+
+直连规则按 URL 中的主机判断。localhost、其子域、127.0.0.0/8 和 ::1 是回环。10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、IPv6 ULA、链路本地地址和 .local 名称同样直连，但不视为回环。覆盖 IPv4 映射的 IPv6 写法。其余域名交给 Windows，不额外对公网名称进行本地 DNS 预解析。仅内部 DNS 可解析的域名可加入 Windows 代理例外列表。
+
+### 验证记录
+
+~~~powershell
+node --test test/network.test.ts test/danmu-service.test.ts
+npm.cmd run typecheck
+npm.cmd test
+~~~
+
+在子进程中清除 NODE_USE_ENV_PROXY、HTTP_PROXY、HTTPS_PROXY、ALL_PROXY、NO_PROXY 后复测 providers-real、desktop-token、desktop-batch、desktop-providers、desktop-tracks -Details。Windows 对两家 API 和两个图片主机均返回代理。真实 TMDB 令牌校验、批量刮削、图片下载、双源展示、重启缓存和本地播放通过。Bangumi 一次桌面搜索超过原时限，单次请求另测 17.583 秒返回 HTTP 200。Windows 的 Bangumi 搜索改为单次 30 秒、最多两次后复测通过。
+
+另在子进程配置不可用的环境代理，回环弹幕与本地 HTTP 代理模拟等 7 项测试通过。自动化 91 项中 76 通过、15 跳过、0 失败，类型检查通过。未在真实局域网设备、PAC、企业认证代理、Linux 或 macOS 上实测。

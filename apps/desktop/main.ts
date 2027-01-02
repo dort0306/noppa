@@ -144,7 +144,7 @@ const server = createServer((req,res) => {
             const ids=await library.lookup(item,source,provider,language,category,title,refresh,cancel.signal)
             return json(library.review(item).filter(c=>ids.includes(String(c.id))).map(({id,title,external,reason})=>({id,title,external,reason})))
           }
-          if (action==='apply') return json(await library.scrape(item,candidate,revision,previous,fetch,cancel.signal))
+          if (action==='apply') return json(await library.scrape(item,candidate,revision,previous,undefined,cancel.signal))
           reject(400)
         }
         const task=run().catch(()=>reject(400))

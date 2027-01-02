@@ -1,8 +1,9 @@
+const {networkFetch,networkScope}=require('../../packages/core/network.cjs')
 // Keep token-bearing roots in Electron's main process. Never follow redirects
 // or let a search result replace the configured origin.
 function serviceRoot(address) {
   const url=new URL(address.trim())
-  const local=['localhost','127.0.0.1','[::1]'].includes(url.hostname)
+  const local=networkScope(url)==='loopback'
   if ((url.protocol!=='https:' && !(local && url.protocol==='http:')) ||
       url.username || url.password || url.search || url.hash) throw Error('Invalid service root')
   url.pathname=url.pathname.replace(/\/+$/,'')+'/'
@@ -10,7 +11,7 @@ function serviceRoot(address) {
 }
 
 const validId=value=> (typeof value==='string' || Number.isSafeInteger(value)) && /^[1-9]\d{0,18}$/.test(String(value))
-async function danmu(settings,action,data,request=fetch) {
+async function danmu(settings,action,data,request=networkFetch) {
   if (!settings.address || (action==='auto' && !settings.auto)) return null
   const root=serviceRoot(settings.address)
   async function read(route,body) {

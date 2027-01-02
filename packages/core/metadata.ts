@@ -1,3 +1,4 @@
+import { networkFetch } from './network.cjs'
 import type { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { atomic } from './schema.ts'
@@ -19,7 +20,7 @@ export function setTmdbToken(db:DatabaseSync,value:string) {
 }
 
 /** Test only the current credential. No library identifiers or titles are sent. */
-export async function validateTmdbToken(db:DatabaseSync,request=fetch) {
+export async function validateTmdbToken(db:DatabaseSync,request=networkFetch) {
   const token=tmdbToken(db)
   if (!token) return 'missing'
   try {
@@ -30,7 +31,12 @@ export async function validateTmdbToken(db:DatabaseSync,request=fetch) {
     if (response.status===401 || response.status===403) return 'invalid'
     if (response.status===429) return 'limited'
     if (response.ok && (await response.json() as {success?:boolean}).success===true) return 'valid'
-  } catch { /* Do not expose network diagnostics or request headers. */ }
+  } catch (error) {
+    // Only expose a coarse failure category, never proxy URLs or request headers.
+    const code=(error as NodeJS.ErrnoException)?.code
+    if (code==='NOPPA_PROXY_LOOKUP') return 'proxyLookup'
+    if (code==='NOPPA_PROXY_REQUEST') return 'proxyRequest'
+  }
   return 'unavailable'
 }
 export function authorize(db:DatabaseSync,source:string,provider:Provider,enable:boolean) {
@@ -58,7 +64,7 @@ type Hit = {id:number,name?:string,name_cn?:string,title?:string,original_name?:
 /** Search with validated filename evidence or an explicitly submitted title.
  * Scanning and browsing never trigger a provider request. */
 export async function search(db:DatabaseSync,item:string,source:string,provider:Provider,
-  language:string,category:'tv'|'movie'='tv',request=fetch,refresh=false,signal?:AbortSignal,review?:Reviewer,manual?:string) {
+  language:string,category:'tv'|'movie'='tv',request=networkFetch,refresh=false,signal?:AbortSignal,review?:Reviewer,manual?:string) {
   if (!['zh-CN','ja-JP','en-US'].includes(language) || !['tv','movie'].includes(category)) throw Error('Invalid filters')
   const grant = () => db.prepare('SELECT * FROM grants WHERE source=? AND provider=? AND until_ms<=?')
     .get(source,provider,Date.now())
@@ -102,16 +108,20 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
     'Content-Type':'application/json'}
   if (!bgm) headers.Authorization='Bearer '+token
   async function call(url:string,body?:string) {
-    for (let attempt=0;attempt<3;attempt++) {
+    // The Windows proxy can deliver a successful Bangumi search after the old
+    // 15-second deadline. Give that POST longer but cap the number of attempts.
+    const slowSearch=process.platform==='win32' && bgm && !!body
+    const attempts=slowSearch?2:3
+    for (let attempt=0;attempt<attempts;attempt++) {
       checkCurrent()
       if (grant()?.token!==auth!.token) throw Error('Grant expired')
       let response
       try {
-        const timeout=AbortSignal.timeout(15000)
+        const timeout=AbortSignal.timeout(slowSearch?30000:15000)
         response = await request(url,{method:body?'POST':'GET',body,headers,redirect:'error',
           signal:signal?AbortSignal.any([signal,timeout]):timeout})
       } catch {
-        if (attempt===2) throw Error('Metadata unavailable')
+        if (attempt+1===attempts || signal?.aborted) throw Error('Metadata unavailable')
         await new Promise(resolve=>setTimeout(resolve,250*2**attempt))
         continue
       }

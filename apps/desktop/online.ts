@@ -23,6 +23,8 @@ export async function settings() {
         get('tokenState').textContent='验证中…'
         const state:string=await (await fetch('validate-token',{method:'POST'})).json()
         get('tokenState').textContent=({valid:'验证通过',invalid:'令牌无效或已过期',limited:'请求受限，请稍后重试',
+          proxyLookup:'无法读取 Windows 系统代理，请检查代理设置。',
+          proxyRequest:'通过系统代理连接 TMDB 失败，请检查代理服务和线路。',
           changed:'令牌已更换，请重试',missing:'未配置'} as Record<string,string>)[state] || '无法连接 TMDB'
         return
       }

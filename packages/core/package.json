@@ -1,1 +1,1 @@
-{"name":"@noppa/core","private":true,"type":"module","exports":"./index.ts"}
+{"name":"@noppa/core","private":true,"type":"module","exports":"./index.ts","dependencies":{"undici":"6.29.2"}}

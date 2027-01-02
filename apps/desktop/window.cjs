@@ -1,3 +1,4 @@
+const {networkFetch}=require('../../packages/core/network.cjs')
 const { app, BrowserWindow } = require('electron')
 
 // Keep Node and the catalog out of the video renderer.
@@ -9,6 +10,9 @@ app.whenReady().then(async () => {
     show: !smoke, backgroundColor: '#0a0b10',
     webPreferences: { preload:join(__dirname,'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: !smoke }
   })
+  // This renderer only loads the local capability server (including video and
+  // credentials). All provider traffic originates in Core or Electron main.
+  if (process.platform==='win32') await win.webContents.session.setProxy({mode:'direct'})
   if (smoke) win.webContents.setAudioMuted(true)
   await register(win,smoke)
   win.setMenu(null)
@@ -54,7 +58,7 @@ async function register(win,smoke) {
   const tokenPath=join(smoke ? require('node:path').dirname(process.env.NOPPA_DB) : app.getPath('userData'),'noppa-tmdb.bin')
   const endpoint=new URL('credential',process.env.NOPPA_WINDOW_URL)
   async function publish(value,saved=false) {
-    const result=await fetch(endpoint,{method:'POST',body:value,redirect:'error',
+    const result=await networkFetch(endpoint,{method:'POST',body:value,redirect:'error',
       headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY,'X-Noppa-Saved':saved?'1':'0'}})
     if (!result.ok) throw Error()
   }
@@ -93,7 +97,7 @@ async function register(win,smoke) {
           await publish('')
           tokenError=false
         }
-        const {configured}=await (await fetch(endpoint)).json()
+        const {configured}=await (await networkFetch(endpoint)).json()
         return {saved:fs.existsSync(tokenPath),configured,tokenError}
       }
       if (action==='cover' || action==='saveCover') {
@@ -113,7 +117,7 @@ async function register(win,smoke) {
       if (action==='folder' && !smoke) {
         const selection=await dialog.showOpenDialog(win,{properties:['openDirectory']})
         if (selection.canceled) return false
-        const response=await fetch(new URL('folder',process.env.NOPPA_WINDOW_URL),{
+        const response=await networkFetch(new URL('folder',process.env.NOPPA_WINDOW_URL),{
           method:'POST',body:selection.filePaths[0],headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY}
         })
         if (!response.ok) throw Error()

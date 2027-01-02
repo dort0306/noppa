@@ -182,10 +182,10 @@ export class Library {
   authorize(source:string,provider:Provider,enable:boolean) { return authorize(this.db,source,provider,enable) }
   setTmdbToken(value:string) { setTmdbToken(this.db,value) }
   hasTmdbToken() { return !!tmdbToken(this.db) }
-  validateTmdbToken(request=fetch) { return validateTmdbToken(this.db,request) }
+  validateTmdbToken(request?:typeof fetch) { return validateTmdbToken(this.db,request) }
   scrapeRules() { return rules(this.db) }
   automatic(source:string,provider:Provider,enabled:boolean) { automatic(this.db,source,provider,enabled) }
-  batch(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void,request=fetch) {
+  batch(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void,request?:typeof fetch) {
     return batch(this.db,source,provider,signal,progress,request)
   }
   reviewState(item:string) {return reviewState(this.db,item)}
@@ -202,10 +202,10 @@ export class Library {
   scrapeOptions(item:string) { return scrapeOptions(this.db,item) }
   artwork(id:string) { return this.db.prepare('SELECT mime,bytes FROM artwork WHERE id=?').get(id) }
   lookup(item:string,source:string,provider:Provider,language:string,category:'tv'|'movie',title:string,
-    refresh=false,signal?:AbortSignal,request=fetch) {
+    refresh=false,signal?:AbortSignal,request?:typeof fetch) {
     return search(this.db,item,source,provider,language,category,request,refresh,signal,undefined,title)
   }
-  scrape(item:string,candidate:string,revision:number,previous:string,request=fetch,signal?:AbortSignal) {
+  scrape(item:string,candidate:string,revision:number,previous:string,request?:typeof fetch,signal?:AbortSignal) {
     return scrape(this.db,item,candidate,revision,previous,request,signal)
   }
   worker(signal?:AbortSignal) { return worker(this.db,signal) }

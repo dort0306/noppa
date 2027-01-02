@@ -1,3 +1,4 @@
+import { networkFetch } from './network.cjs'
 import type {DatabaseSync} from 'node:sqlite'
 import {localInput} from './enhance.ts'
 import {scrape} from './artwork.ts'
@@ -42,7 +43,7 @@ export function setLocalOnly(db:DatabaseSync,item:string,revision:number,enabled
 /** One serial source/provider pass. A committed presentation is the restart checkpoint.
  * Never change bindings, manual corrections, episode numbering or watch history. */
 export async function batch(db:DatabaseSync,source:string,provider:Provider,signal:AbortSignal,
-  progress:(state:BatchProgress)=>void,request=fetch) {
+  progress:(state:BatchProgress)=>void,request=networkFetch) {
   const grant=()=>db.prepare('SELECT token FROM grants WHERE source=? AND provider=? AND until_ms<=?').get(source,provider,Date.now())?.token
   const token=grant()
   if (!token || (provider==='tmdb' && !tmdbToken(db))) throw Error('Provider unavailable')

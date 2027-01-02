@@ -1,3 +1,4 @@
+import { networkFetch } from './network.cjs'
 import {randomUUID} from 'node:crypto'
 import type {DatabaseSync} from 'node:sqlite'
 import {atomic} from './schema.ts'
@@ -47,7 +48,7 @@ export function scrapeOptions(db:DatabaseSync,item:string) {
 /** Apply only the selected candidate. Never change titles, identity locks or playback anchors.
  * Revalidate the original source, user selection and grant after every network wait. */
 export async function scrape(db:DatabaseSync,item:string,candidate:string,revision:number,previous:string,
-  request=fetch,signal?:AbortSignal,eligible?:()=>boolean) {
+  request=networkFetch,signal?:AbortSignal,eligible?:()=>boolean) {
   const resolve=()=>db.prepare(`SELECT c.provider,c.external,c.language,c.title,e.source,coalesce(i.work,i.id) owner,
       g.token,(SELECT id FROM presentations WHERE owner=coalesce(i.work,i.id) AND provider=c.provider) prior
     FROM candidates c JOIN items i ON c.item=i.id JOIN evidence e ON c.evidence=e.id
