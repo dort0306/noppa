@@ -1,3 +1,4 @@
+import {sourceCards} from './sources.ts'
 import { cover } from './detail.ts'
 import { invoke, settings, type Media } from './online.ts'
 
@@ -17,7 +18,7 @@ const get=(id:string)=>document.getElementById(id)!
 const button=(id:string)=>get(id) as HTMLButtonElement
 const search=get('search') as HTMLInputElement
 const list=get('list')
-type Row=Media & {id:string,work:string|null,filename:string,continuing:number,position_ms:number,watched:number,thumbnail:string,score:number|null,poster:string|null}
+type Row=Media & {id:string,issue:string|null,episodeCount:number,work:string|null,filename:string,continuing:number,position_ms:number,watched:number,thumbnail:string,score:number|null,poster:string|null}
 function element(tag:string,text:string,parent:HTMLElement,cls='') {
   const el=document.createElement(tag)
   el.textContent=text
@@ -56,6 +57,8 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
     if (section==='settings') return settings()
     if (section==='excluded') return panel('已排除','当前媒体库尚未提供排除管理。')
     if (!browse) {
+      await sourceCards(list,()=>version===generation,section==='jobs')
+      if (section==='sources' || version!==generation) return
       const results=await data<{name:string,state:string}[]>(section)
       if (version!==generation) return
       for (const row of results) panel(row.name,String(row.state))
@@ -65,7 +68,7 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
     const items=await data<Row[]>('items?'+new URLSearchParams({section,q:query,offset:String(page*48)}))
     if (version!==generation) return
     if (!items.length) panel(query?'没有匹配的条目':'这里还没有内容',query?'请尝试其他关键词。':'可添加媒体源，或切换到其他分类。')
-    if (section==='review') element('p','显示尚未锁定标题的条目。',list)
+    if (section==='review') element('p','点击条目核对候选，可应用资料或保留本地信息。',list)
     let group='',grid=list
     for (const row of items.slice(0,48)) {
       const heading=section==='home' ? query ? '搜索结果' : row.continuing ? '继续观看':'最近添加' : '媒体条目'
@@ -82,7 +85,8 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
       if (row.score) element('mark','★ '+row.score.toFixed(1),art)
       if (row.continuing || row.watched) element('em',row.watched?'已看':'续播 '+Math.floor(row.position_ms/60000)+':'+String(Math.floor(row.position_ms/1000)%60).padStart(2,'0'),art)
       element('b',title,entry)
-      element('small',label,entry)
+      element('small',section==='review' ? row.issue || '尚未匹配' :
+        section==='series' && row.episodeCount>1 ? row.episodeCount+' 集 · '+label : label,entry)
       entry.title=title+' · '+label
       entry.onclick=async()=>{
         if (!entry.isConnected) return
@@ -111,7 +115,7 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
       get('sections').querySelector('.active')?.classList.remove('active')
       item.className='active'
       section=key
-      rows=key==='files'
+      rows=key==='files' || key==='review'
       button('layout').textContent=rows?'海报视图':'列表视图'
       get('heading').textContent=label
       page=0

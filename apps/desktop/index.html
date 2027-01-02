@@ -12,7 +12,7 @@
 <h3>TMDB</h3>
 <p>使用 TMDB Read Access Token。保存后立即生效，媒体源需分别授权联网。</p>
 <label>读取访问令牌<input type="password" id="tmdbToken" maxlength="1200" autocomplete="off" placeholder="输入令牌，已保存的内容不会回显"></label>
-<nav><button id="saveToken" class="primary">保存令牌</button><button id="clearToken">删除令牌</button><output id="tokenState"></output></nav>
+<nav><button id="saveToken" class="primary">保存令牌</button><button id="validateToken">联网验证</button><button id="clearToken">删除令牌</button><output id="tokenState"></output></nav>
 <hr>
 <h3>弹幕</h3><p>填写 danmu_api 部署根地址，可包含令牌路径。仅本机回环地址支持 HTTP。</p>
 <label>弹幕服务器 API 地址<input id="address" type="password" autocomplete="off" maxlength="1200" placeholder="https://example.com/token"></label>
@@ -26,6 +26,7 @@
 <main id="player" hidden>
 <header><button id="back">‹　返回媒体库</button><strong>作品详情</strong><button id="scrape" disabled>刮削资料</button><button id="chooseCover">更换封面</button><input type="file" id="coverFile" accept="image/png,image/jpeg,image/webp" hidden></header>
 <div id="detailScroll">
+<div id="reviewNote"></div>
 <section id="hero">
 <div id="backdrop"></div><div id="poster" class="art"></div>
 <div id="summary"><small id="episodeLabel"></small><h2 id="workTitle"></h2><p id="meta"></p>
@@ -52,7 +53,7 @@
 <small id="hint"></small></div></section></main>
 <dialog id="scraper">
 <form method="dialog"><button id="dismiss" style="float:right">关闭</button></form><h3>刮削作品资料</h3>
-<p id="scope"></p>
+<p id="scope"></p><button id="keepLocal">仅保留本地信息</button>
 <fieldset id="scrapeForm">
 <nav><select id="librarySource" aria-label="媒体源"></select><select id="provider" aria-label="资料服务"><option value="bangumi">Bangumi</option><option value="tmdb">TMDB</option></select>
 <select id="category" aria-label="类别"><option value="tv">剧集</option><option value="movie">电影</option></select>

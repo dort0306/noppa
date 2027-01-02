@@ -17,14 +17,25 @@ export async function settings() {
     const value=token.value.trim()
     if (action==='saveToken' && !value) { get('tokenState').textContent='请输入令牌。';return }
     token.value=''
-    input('saveToken').disabled=input('clearToken').disabled=true
+    input('saveToken').disabled=input('clearToken').disabled=input('validateToken').disabled=true
     try {
+      if (action==='validate') {
+        get('tokenState').textContent='验证中…'
+        const state:string=await (await fetch('validate-token',{method:'POST'})).json()
+        get('tokenState').textContent=({valid:'验证通过',invalid:'令牌无效或已过期',limited:'请求受限，请稍后重试',
+          changed:'令牌已更换，请重试',missing:'未配置'} as Record<string,string>)[state] || '无法连接 TMDB'
+        return
+      }
       const state=await invoke<{saved:boolean,configured:boolean,tokenError:boolean}>(action,action==='saveToken'?{value}:{})
       get('tokenState').textContent=state.tokenError?'读取令牌失败，请重新保存。':state.saved?'已加密保存':state.configured?'使用环境变量':'未配置'
     } catch {get('tokenState').textContent='保存或加载失败，请检查令牌及系统加密服务。'}
-    finally {input('saveToken').disabled=input('clearToken').disabled=false}
+    finally {input('saveToken').disabled=input('clearToken').disabled=input('validateToken').disabled=false}
   }
   get('saveToken').onclick=()=>configure('saveToken')
+  get('validateToken').onclick=()=>{
+    if (token.value.trim()) {get('tokenState').textContent='请先保存新令牌。';return}
+    void configure('validate')
+  }
   get('clearToken').onclick=()=>configure('clearToken')
   await configure('token')
   const address=input('address'),auto=input('auto')

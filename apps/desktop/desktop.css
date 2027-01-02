@@ -128,3 +128,11 @@ dialog::backdrop{background:#000a}
 #message{color:var(--accent)}
 #tmdbToken{display:block;width:100%;margin-top:8px;background:#0d0e14}
 #settings hr{border:0;border-top:1px solid var(--line);margin:26px 0}
+.sourceCard header{margin-bottom:12px}
+.sourceCard div{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.sourceCard nav{flex-wrap:wrap}
+.sourceCard small:not(:empty){display:block;margin-top:9px}
+.sourceCard [data-action=grant],.sourceCard [data-action=run]:enabled{color:var(--accent)}
+#reviewNote{margin-bottom:14px;color:var(--accent);font-size:14px}
+#reviewNote:empty{display:none}
+.rows .tile{grid-template-columns:70px 1fr minmax(130px,32%)}

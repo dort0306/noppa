@@ -191,3 +191,7 @@ gallery(smoke,async(row)=>{
 if (location.search==='?tokenSave' || location.search==='?tokenRead') {
   void import('./verify.ts').then(v=>v.verifyToken()).catch(()=>console.log('desktop-fail'))
 }
+
+if (location.search==='?batch') {
+  void import('./verify.ts').then(v=>v.verifyBatch()).catch(()=>console.log('desktop-fail'))
+}

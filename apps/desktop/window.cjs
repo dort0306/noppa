@@ -37,7 +37,7 @@ app.whenReady().then(async () => {
       if (line === 'desktop-pass') app.exit(0)
       if (line === 'desktop-fail') app.exit(1)
     })
-    setTimeout(() => app.exit(2), process.env.NOPPA_TRACK_TEST==='providers' ? 150000 : 30000)
+    setTimeout(() => app.exit(2), ['providers','batch'].includes(process.env.NOPPA_TRACK_TEST) ? 150000 : 30000)
   }
   await win.loadURL(process.env.NOPPA_WINDOW_URL)
 }).catch(() => app.exit(1))
@@ -53,9 +53,9 @@ async function register(win,smoke) {
   // Smoke runs get a separate profile, including across a test restart.
   const tokenPath=join(smoke ? require('node:path').dirname(process.env.NOPPA_DB) : app.getPath('userData'),'noppa-tmdb.bin')
   const endpoint=new URL('credential',process.env.NOPPA_WINDOW_URL)
-  async function publish(value) {
+  async function publish(value,saved=false) {
     const result=await fetch(endpoint,{method:'POST',body:value,redirect:'error',
-      headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY}})
+      headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY,'X-Noppa-Saved':saved?'1':'0'}})
     if (!result.ok) throw Error()
   }
   let tokenError=false
@@ -86,7 +86,7 @@ async function register(win,smoke) {
           fs.writeFileSync(tokenPath+'.tmp',safeStorage.encryptString(value),{mode:0o600})
           fs.renameSync(tokenPath+'.tmp',tokenPath)
           tokenError=true
-          await publish(value)
+          await publish(value,true)
           tokenError=false
         } else if (action==='clearToken') {
           fs.rmSync(tokenPath,{force:true})

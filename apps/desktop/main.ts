@@ -9,6 +9,7 @@ import { Library } from '../../packages/core/index.ts'
 import { PlaybackController } from '../../packages/core/controller.ts'
 import { createNativeEngine } from '../cli/native.ts'
 import { MediaEngine, byteRange } from './media.ts'
+import {scheduler} from './scheduler.ts'
 
 const root = import.meta.dirname
 const runtime = resolve(process.env.NOPPA_LAB || '.temp/attachment-control')
@@ -17,11 +18,12 @@ const electron = resolve(process.env.NOPPA_ELECTRON || '.temp/electron/electron.
 const smoke = process.env.NOPPA_DESKTOP_SMOKE === '1'
 if (smoke && !process.env.NOPPA_DB) throw Error('Smoke requires an isolated NOPPA_DB')
 if (!existsSync(electron)) throw Error('Set NOPPA_ELECTRON')
-const modules = new Map(['danmaku.ts','controls.ts','gallery.ts','online.ts','detail.ts','scrape.ts',...(smoke ? ['verify.ts'] : [])].map(name=>
+const modules = new Map(['danmaku.ts','controls.ts','gallery.ts','online.ts','detail.ts','scrape.ts','sources.ts',...(smoke ? ['verify.ts'] : [])].map(name=>
   [name,stripTypeScriptTypes(readFileSync(join(root,name),'utf8'))]))
 const renderer = stripTypeScriptTypes(readFileSync(join(root,'renderer.ts'),'utf8'))
 const dbPath=resolve(process.env.NOPPA_DB || join(homedir(),'.noppa','library.sqlite'))
 const library = new Library(dbPath)
+const batches=scheduler(library)
 const importKey=randomUUID()
 const cancel=new AbortController()
 const pending=new Set<Promise<void>>()
@@ -67,6 +69,7 @@ const server = createServer((req,res) => {
           if (value.length>1200 || /[^!-~]/.test(value) || cancel.signal.aborted) return reject(400)
           try {
             library.setTmdbToken(value)
+            if (value && req.headers['x-noppa-saved']==='1') batches.schedule(undefined,'tmdb')
             json({configured:library.hasTmdbToken()})
           } catch { reject(400) }
         })
@@ -82,12 +85,44 @@ const server = createServer((req,res) => {
           try {
             const source=library.add(folder)
             scanning=library.scan(String(source.id),{signal:cancel.signal})
-              .then(report=>json({state:report.state,directories:report.directories}),()=>reject(400)).finally(()=>{ scanning=undefined })
+              .then(report=>{
+                if (report.state==='complete') batches.schedule(String(source.id))
+                json({state:report.state,directories:report.directories})
+              },()=>reject(400)).finally(()=>{ scanning=undefined })
           } catch { reject(400) }
         })
         return
       }
       if (req.headers.origin !== origin) return reject(403)
+      if (key==='validate-token') {
+        const task=library.validateTmdbToken().then(json,()=>reject(400))
+        pending.add(task)
+        void task.finally(()=>pending.delete(task))
+        return
+      }
+      if (key==='batch') {
+        const source=args.get('source')!, provider=args.get('provider'), action=args.get('action')
+        if (!library.sources().some(s=>s.id===source) || (provider!=='bangumi' && provider!=='tmdb')) return reject(400)
+        if (action==='scan') {
+          if (scanning) return reject(409)
+          scanning=library.scan(source,{signal:cancel.signal}).then(report=>{
+            if (report.state==='complete') batches.schedule(source)
+            json({state:report.state})
+          },()=>reject(400)).finally(()=>{scanning=undefined})
+          return
+        }
+        if (action==='run') batches.start(source,provider)
+        else if (action==='stop') batches.stop(source,provider)
+        else if (action==='auto' || action==='manual') {
+          library.automatic(source,provider,action==='auto')
+          if (action==='auto') batches.start(source,provider)
+          else batches.stop(source,provider)
+        } else if (action==='grant' || action==='revoke') {
+          batches.stop(source,provider)
+          library.authorize(source,provider,action==='grant')
+        } else return reject(400)
+        return json(true)
+      }
       if (key==='scrape') {
         // Keep queries out of URLs. The renderer can select a provider and candidate,
         // never a remote URL or a filesystem path.
@@ -100,7 +135,11 @@ const server = createServer((req,res) => {
           }
           const {action,item,source,provider,language,category,title,refresh,candidate,revision,previous,enable}=JSON.parse(body)
           if (!library.scrapeOptions(item).some(s=>s.id===source)) return reject(403)
-          if (action==='grant') return json(library.authorize(source,provider,enable))
+          if (action==='local') {library.setLocalOnly(item,revision,enable);return json(true)}
+          if (action==='grant') {
+            batches.stop(source,provider)
+            return json(library.authorize(source,provider,enable))
+          }
           if (action==='search' && typeof title==='string') {
             const ids=await library.lookup(item,source,provider,language,category,title,refresh,cancel.signal)
             return json(library.review(item).filter(c=>ids.includes(String(c.id))).map(({id,title,external,reason})=>({id,title,external,reason})))
@@ -129,8 +168,8 @@ const server = createServer((req,res) => {
       return
     }
     if (key==='items') return json(library.browse(args.get('section') || 'home',args.get('q') || '',Number(args.get('offset')))
-      .map(({thumbnail,filename,...item})=>({...item,filename:basename(String(filename || '')),thumbnail:thumbnail ? basename(String(thumbnail)) : null})))
-    if (key==='sources') return json(library.sources().map(s=>({name:basename(String(s.root)),state:s.state})))
+      .map(({thumbnail,filename,cluster,...item})=>({...item,filename:basename(String(filename || '')),thumbnail:thumbnail ? basename(String(thumbnail)) : null})))
+    if (key==='sources') return json(batches.sources())
     if (key==='jobs') {
       const counts=new Map<string,number>()
       for (const job of library.jobs()) {
@@ -160,7 +199,7 @@ const server = createServer((req,res) => {
       }
       const sources=library.scrapeOptions(id).map(({id,root,grants})=>({id,name:basename(String(root)),grants}))
       return json({files:[...files.values()],cuts:timelines.map(({id,label})=>({id,label})),
-        revision:item.revision,sources,tmdb:library.hasTmdbToken(),profile:library.presentation(id)})
+        revision:item.revision,sources,tmdb:library.hasTmdbToken(),profile:library.presentation(id),...library.reviewState(id)})
     }
     if (modules.has(key)) { res.setHeader('Content-Type','text/javascript'); return res.end(modules.get(key)) }
     if (key === 'renderer.js') { res.setHeader('Content-Type','text/javascript'); return res.end(renderer) }
@@ -196,7 +235,7 @@ server.listen(0,'127.0.0.1',()=>{
   if (!address || typeof address === 'string') throw Error('No desktop origin')
   origin = 'http://127.0.0.1:' + address.port
   const mode=process.env.NOPPA_TRACK_TEST
-  const page=mode==='1'?'tracks':['details','providers','offline','tokenSave','tokenRead'].includes(mode || '')?mode:'smoke'
+  const page=mode==='1'?'tracks':['details','providers','offline','tokenSave','tokenRead','batch'].includes(mode || '')?mode:'smoke'
   const url = origin + prefix + 'index.html' + (smoke ? '?'+page : '')
   const env:NodeJS.ProcessEnv={...process.env,NOPPA_WINDOW_URL:url,NOPPA_IMPORT_KEY:importKey}
   delete env.NOPPA_TMDB_TOKEN
@@ -210,6 +249,7 @@ server.listen(0,'127.0.0.1',()=>{
     cancel.abort()
     await Promise.allSettled(pending)
     await scanning
+    await batches.shutdown()
     controller?.stop()
     await controller?.dispose()
     library.close()

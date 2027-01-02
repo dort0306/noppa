@@ -1,0 +1,79 @@
+type ProviderState={
+  provider:string,allowed:boolean,automatic:boolean,paused:boolean,missing:boolean,state?:string,
+  progress?:{total:number,processed:number,matched:number,review:number,failed:number,skipped:number}
+}
+type Source={id:string,name:string,state:string,providers:ProviderState[]}
+const states:Record<string,string>={online:'在线',offline:'离线',new:'未扫描',failed:'失败，请检查授权、令牌和网络',
+  queued:'排队中',running:'匹配中',complete:'完成',cancelled:'已取消',partial:'部分目录不可访问'}
+
+/** Poll only while a visible task is active. Never infer opt-in from a saved token. */
+export async function sourceCards(list:HTMLElement,valid:()=>boolean,jobs:boolean) {
+  const notice=document.getElementById('notice')!
+  let serial=0
+  async function update() {
+    const version=++serial
+    const response=await fetch('sources')
+    if (!response.ok) throw Error()
+    const sources:Source[]=await response.json()
+    if (!valid() || version!==serial) return
+    const fragment=document.createDocumentFragment()
+    let active=false
+    function node(parent:Node,tag:string,text:string) {
+      const el=document.createElement(tag)
+      el.textContent=text
+      parent.appendChild(el)
+      return el
+    }
+    if (!jobs) node(fragment,'p','每个媒体源单独授权。批量匹配会发送解析出的片名和类型。开启自动匹配会立即运行，此后每次完整扫描结束再运行。不会覆盖已保存资料。')
+    if (!jobs && !sources.length) node(fragment,'p','请先添加媒体源。')
+    for (const source of sources) {
+      if (jobs && !source.providers.some(p=>p.state)) continue
+      const card=node(fragment,'article','')
+      card.className='panel sourceCard'
+      const head=node(card,'header','')
+      node(head,'strong',source.name+' · '+source.id.slice(0,6)+'　'+(states[source.state] || source.state))
+      function action(parent:HTMLElement,provider:string,key:string,label:string,disabled=false) {
+        const btn=node(parent,'button',label) as HTMLButtonElement
+        btn.dataset.action=key
+        btn.disabled=disabled
+        btn.onclick=async()=>{
+          btn.disabled=true
+          try {
+            const result=await fetch('batch?'+new URLSearchParams({source:source.id,provider,action:key}),{method:'POST'})
+            if (!result.ok) throw Error()
+            const report=await result.json()
+            notice.textContent=key==='scan'?'扫描 · '+(states[report.state] || report.state):''
+            await update()
+          } catch {notice.textContent='操作失败，请检查授权、令牌或稍后重试。';btn.disabled=false}
+        }
+      }
+      if (!jobs) action(head,'tmdb','scan','重新扫描')
+      for (const p of source.providers) {
+        if (jobs && !p.state) continue
+        const busy=p.state==='running'||p.state==='queued'
+        active ||= busy
+        const group=node(card,'div','')
+        group.dataset.provider=p.provider
+        const bar=node(group,'nav','')
+        node(bar,'strong',p.provider==='bangumi'?'Bangumi':'TMDB')
+        if (!jobs) {
+          action(bar,p.provider,p.allowed?'revoke':'grant',p.allowed?'撤销授权':'允许联网')
+          action(bar,p.provider,p.automatic?'manual':'auto',p.automatic?'关闭自动匹配':'开启自动匹配',!p.automatic && (!p.allowed||p.missing||p.paused||busy))
+        }
+        if (busy) action(bar,p.provider,'stop','取消任务')
+        else action(bar,p.provider,'run','批量匹配',!p.allowed||p.missing||p.paused)
+        const progress=p.progress
+        const text=[p.missing?'请在设置中保存 TMDB 令牌':p.paused?'授权暂停，请检查令牌或稍后重试':'',
+          p.state?states[p.state]:'',progress?progress.processed+'/'+progress.total+'　已匹配 '+progress.matched+'　待确认 '+progress.review+'　跳过 '+progress.skipped+'　失败 '+progress.failed:''].filter(Boolean)
+        node(group,'small',text.join(' · '))
+      }
+    }
+    list.querySelector('.batchCards')?.remove()
+    const wrapper=document.createElement('section')
+    wrapper.className='batchCards'
+    wrapper.append(fragment)
+    list.prepend(wrapper)
+    if (active) setTimeout(()=>{if (valid() && version===serial) void update().catch(()=>{notice.textContent='无法获取匹配进度。'})},900)
+  }
+  await update()
+}

@@ -10,7 +10,7 @@ function upload(id:string,name:string,text:string) {
   input.dispatchEvent(new Event('change'))
 }
 async function check(label:string, condition:()=>boolean) {
-  const deadline=performance.now()+(location.search==='?providers'?45000:4000)
+  const deadline=performance.now()+(['?providers','?batch'].includes(location.search)?80000:4000)
   while (!condition()) {
     if (performance.now()>deadline) { console.log('CHECK failed '+label); throw Error('Assertion failed') }
     await new Promise(resolve=>setTimeout(resolve,50))
@@ -190,5 +190,51 @@ export async function verifyToken() {
     get('clearToken').click()
     await check('removed token',()=>status()==='未配置')
   }
+  console.log('desktop-pass')
+}
+
+// The live batch fixture has two numbered episodes and one movie without a year.
+export async function verifyBatch() {
+  const find=(selector:string)=>document.querySelector<HTMLElement>(selector)
+  const nav=(name:string)=>Array.from(get('sections').querySelectorAll('button')).find(b=>b.textContent===name)!.click()
+  const tmdb='[data-provider="tmdb"] '
+  nav('设置')
+  await check('credential available',()=>get('tokenState').textContent==='使用环境变量')
+  get('validateToken').click()
+  await check('credential accepted',()=>get('tokenState').textContent==='验证通过')
+  nav('媒体源')
+  await check('authorization offered',()=>!!find(tmdb+'[data-action="grant"]'))
+  find(tmdb+'[data-action="grant"]')!.click()
+  await check('automatic opt in',()=>!!find(tmdb+'[data-action="auto"]:enabled'))
+  find(tmdb+'[data-action="auto"]')!.click()
+  await check('automatic completed',()=>!!find(tmdb+'small')?.innerText.includes('完成'))
+  if (!find(tmdb+'small')?.innerText.includes('已匹配 2')) {
+    console.log('CHECK unexpected totals')
+    throw Error('Unexpected matches')
+  }
+  find('[data-action="scan"]')!.click()
+  await check('scan skipped existing',()=>!!find(tmdb+'small')?.innerText.includes('跳过 2'))
+  nav('剧集')
+  await check('one series',()=>document.querySelectorAll('#list .tile').length===1 && !!find('#list .tile small')?.innerText.includes('2 集'))
+  find('#list .tile')!.click()
+  await check('two distinct episodes',()=>get('episodes').children.length===2)
+  get('back').click()
+  nav('待确认')
+  await check('review queue',()=>!!find('#list .tile small')?.innerText.includes('年份'))
+  find('#list .tile')!.click()
+  await check('review reason',()=>get('scrape').textContent==='核对候选')
+  get('scrape').click()
+  const hit=Array.from(get('candidates').children).find(el=>el.textContent?.includes('movie:27205'))
+  if (!hit) throw Error('Missing movie')
+  hit.querySelector('button')!.click()
+  await check('manual movie confirmation',()=>!get('scraper').hasAttribute('open') && get('credit').innerText.includes('movie:27205'))
+  get('back').click()
+  await check('review resolved',()=>get('list').innerText.includes('没有内容'))
+  nav('媒体源')
+  await check('manual run available',()=>!!find(tmdb+'[data-action="run"]:enabled'))
+  find(tmdb+'[data-action="run"]')!.click()
+  await check('batch skipped all',()=>!!find(tmdb+'small')?.innerText.includes('跳过 3'))
+  find(tmdb+'[data-action="revoke"]')!.click()
+  await check('automatic revoked',()=>!!find(tmdb+'[data-action="grant"]'))
   console.log('desktop-pass')
 }
