@@ -47,7 +47,7 @@ export function scrapeOptions(db:DatabaseSync,item:string) {
 /** Apply only the selected candidate. Never change titles, identity locks or playback anchors.
  * Revalidate the original source, user selection and grant after every network wait. */
 export async function scrape(db:DatabaseSync,item:string,candidate:string,revision:number,previous:string,
-  request=fetch,signal?:AbortSignal) {
+  request=fetch,signal?:AbortSignal,eligible?:()=>boolean) {
   const resolve=()=>db.prepare(`SELECT c.provider,c.external,c.language,c.title,e.source,coalesce(i.work,i.id) owner,
       g.token,(SELECT id FROM presentations WHERE owner=coalesce(i.work,i.id) AND provider=c.provider) prior
     FROM candidates c JOIN items i ON c.item=i.id JOIN evidence e ON c.evidence=e.id
@@ -62,7 +62,7 @@ export async function scrape(db:DatabaseSync,item:string,candidate:string,revisi
   if (!match || (!bgm && provider!=='tmdb')) throw Error('Invalid candidate')
   const check=()=>{
     const current=resolve()
-    if (signal?.aborted || !current || current.owner!==owner || current.token!==token ||
+    if (signal?.aborted || (eligible && !eligible()) || !current || current.owner!==owner || current.token!==token ||
       current.prior!==initial.prior || current.external!==external) throw Error('Stale selection')
   }
   async function get(url:string,api:boolean) {

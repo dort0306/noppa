@@ -1,0 +1,134 @@
+import test,{type TestContext} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
+import {steps} from '../packages/core/schema.ts'
+import {Library} from '../packages/core/index.ts'
+
+async function fixture(t:TestContext,names:string[]) {
+  const base=mkdtempSync(join(tmpdir(),'noppa-batch-'))
+  const root=join(base,'media')
+  mkdirSync(root)
+  const file=join(base,'db')
+  const lib=new Library(file)
+  t.after(()=>{lib.close();rmSync(base,{recursive:true,force:true})})
+  for (const name of names) writeFileSync(join(root,name+'.mkv'),'fixture')
+  const source=String(lib.add(root).id)
+  await lib.scan(source)
+  lib.setTmdbToken('placeholder')
+  return {lib,source,file}
+}
+
+test('batch matches exact episodes, folds presentation only and keeps review candidates',async t=>{
+  const {lib,source}=await fixture(t,['Sample S01E01','Sample S01E02','Sample S01E03','Conflict S01E01','Other S01E01'])
+  const locked=lib.browse('home','E03',0)[0]
+  lib.edit(String(locked.id),0,'title','Manual')
+  const mock:typeof fetch=async(url,options)=>{
+    const target=new URL(String(url))
+    assert.equal(new Headers(options?.headers).get('authorization'),'Bearer placeholder')
+    const title=target.searchParams.get('query')
+    if (title==='Conflict') return Response.json({results:[{id:11,name:title},{id:12,name:title}]})
+    if (title==='Other') return Response.json({results:[]})
+    assert.ok(title==='Sample' || target.pathname==='/3/tv/1')
+    return Response.json(title?{results:[{id:1,name:'Sample'}]}:{id:1,name:'样例',original_name:'Sample',overview:'Story'})
+  }
+  const run=()=>lib.batch(source,'tmdb',new AbortController().signal,()=>{},mock)
+  await assert.rejects(run())
+  assert.throws(()=>lib.automatic(source,'tmdb',true))
+  lib.authorize(source,'tmdb',true)
+  assert.equal(lib.scrapeRules()[0].automatic,0)
+  lib.automatic(source,'tmdb',true)
+  assert.deepEqual(await run(),{processed:5,total:5,matched:2,review:2,failed:0,skipped:1})
+  const rows=lib.browse('series','',0)
+  assert.equal(rows.length,4)
+  const show=rows.find(r=>r.title==='Sample')!
+  assert.equal(show.episodeCount,2)
+  assert.equal(lib.episodes(String(show.id)).length,2)
+  assert.equal(lib.items().length,5)
+  for (const item of lib.items()) {
+    assert.equal(item.work,null)
+    assert.equal(lib.history(String(item.id)),null)
+  }
+  const pending=lib.browse('review','',0)
+  assert.equal(pending.length,2)
+  const id=String(pending.find(r=>r.title==='Conflict')!.id)
+  const held=lib.reviewState(id).reviews[0]
+  assert.equal(held.candidates.length,2)
+  lib.setLocalOnly(id,0,true)
+  assert.equal(lib.browse('review','',0).length,1)
+  assert.equal((await run()).skipped,4)
+  assert.equal(lib.detail(String(locked.id)).item.title,'Manual')
+  lib.authorize(source,'tmdb',false)
+  lib.authorize(source,'tmdb',true)
+  assert.equal(lib.scrapeRules()[0].automatic,0)
+})
+
+test('cancellation and revoked grants cannot apply late batch results',async t=>{
+  const {lib,source}=await fixture(t,['Sample S01E01'])
+  const id=String(lib.items()[0].id)
+  lib.authorize(source,'tmdb',true)
+  const abort=new AbortController()
+  await lib.batch(source,'tmdb',abort.signal,()=>{},async()=>{
+    abort.abort()
+    return Response.json({results:[{id:1,name:'Sample'}]})
+  })
+  await assert.rejects(lib.batch(source,'tmdb',new AbortController().signal,()=>{},async()=>{
+    lib.authorize(source,'tmdb',false)
+    return Response.json({results:[]})
+  }))
+  assert.equal(lib.presentation(id).rows.length,0)
+  assert.equal(lib.reviewState(id).reviews.length,0)
+})
+
+test('v12 interruption preserves existing grants without enabling automation',t=>{
+  const base=mkdtempSync(join(tmpdir(),'noppa-rule-'))
+  t.after(()=>rmSync(base,{recursive:true,force:true}))
+  const file=join(base,'db')
+  const db=new DatabaseSync(file)
+  db.exec(steps.slice(0,11).join('\n')+';PRAGMA user_version=11')
+  db.exec("INSERT INTO sources VALUES('a','demo','online');INSERT INTO grants VALUES('a','bangumi','fixture',0)")
+  db.exec('BEGIN IMMEDIATE;'+steps[11]+'PRAGMA user_version=12')
+  db.close()
+  const lib=new Library(file)
+  try {assert.equal(lib.scrapeRules()[0].automatic,0)} finally {lib.close()}
+})
+
+test('new credentials release 401 pauses but never bypass provider rate limits',async t=>{
+  const {lib,source}=await fixture(t,['Sample S01E01'])
+  const item=String(lib.items()[0].id)
+  lib.authorize(source,'tmdb',true)
+  const lookup=(status:number)=>lib.lookup(item,source,'tmdb','zh-CN','tv','Sample',true,undefined,
+    async()=>new Response(null,{status,headers:{'retry-after':'300'}}))
+  await assert.rejects(lookup(401))
+  assert.equal(lib.scrapeRules()[0].until_ms,Number.MAX_SAFE_INTEGER)
+  lib.setTmdbToken('replacement')
+  assert.equal(lib.scrapeRules()[0].until_ms,0)
+  assert.equal(await lib.validateTmdbToken(async(url,options)=>{
+    assert.equal(url,'https://api.themoviedb.org/3/authentication')
+    assert.equal(new Headers(options?.headers).get('authorization'),'Bearer replacement')
+    return Response.json({success:true})
+  }),'valid')
+  await assert.rejects(lookup(429))
+  const until=Number(lib.scrapeRules()[0].until_ms)
+  lib.setTmdbToken('another')
+  assert.ok(until>Date.now())
+  assert.equal(lib.scrapeRules()[0].until_ms,until)
+})
+
+test('locking another episode during download blocks an automatic work-wide update',async t=>{
+  const {lib,source}=await fixture(t,['Sample S01E01','Sample S01E02'])
+  const work=lib.createGroup('work','Sample')
+  for (const item of lib.items()) lib.assign(String(item.id),0,work.id)
+  const sibling=String(lib.items().find(row=>row.episode===2)!.id)
+  lib.authorize(source,'bangumi',true)
+  const result=await lib.batch(source,'bangumi',new AbortController().signal,()=>{},async url=>{
+    if (String(url).includes('search')) return Response.json({data:[{name:'Sample',id:1},{name:'Unrelated',id:2}]})
+    lib.edit(sibling,1,'title','Corrected')
+    return Response.json({id:1,name:'Sample',summary:'Test'})
+  })
+  assert.equal(result.matched,0)
+  assert.equal(lib.detail(sibling).item.title,'Corrected')
+  assert.equal(lib.presentation(sibling).rows.length,0)
+})

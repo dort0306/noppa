@@ -6,19 +6,20 @@ import { atomic } from './schema.ts'
 import { parseFilename, recordParse } from './recognition.ts'
 
 /** Drain serially. Expired leases may be stolen, so publication always checks ownership. */
-export async function worker(db: DatabaseSync, signal?: AbortSignal) {
+export async function worker(db: DatabaseSync, signal?: AbortSignal, parseSource?:string) {
   let processed = 0
   while (!signal?.aborted) {
     const token = randomUUID()
     const job = db.prepare(`UPDATE jobs SET state='running',token=?,attempt=attempt+1,due=?
       WHERE id=(SELECT j.id FROM jobs j JOIN evidence e ON e.id=j.target
         WHERE j.state IN ('pending','running') AND j.due<=?
+        AND (? IS NULL OR (e.source=? AND j.kind='parse'))
         AND (j.kind='parse' OR NOT EXISTS (
           SELECT 1 FROM jobs busy JOIN evidence other ON other.id=busy.target
           WHERE busy.kind=j.kind AND busy.version=j.version AND other.asset=e.asset
           AND busy.state='running' AND busy.due>?))
         ORDER BY j.kind<>'parse',j.id LIMIT 1)
-      RETURNING *`).get(token,Date.now()+120000,Date.now(),Date.now())
+      RETURNING *`).get(token,Date.now()+120000,Date.now(),parseSource??null,parseSource??null,Date.now())
     if (!job) break
     const target = db.prepare(`SELECT e.*,s.root,l.seen,l.state,s.state online FROM evidence e JOIN locations l USING(source,path,asset)
       JOIN sources s ON s.id=e.source WHERE e.id=?`).get(job.target)
@@ -56,6 +57,8 @@ export async function worker(db: DatabaseSync, signal?: AbortSignal) {
           (error as NodeJS.ErrnoException).code==='ENOSPC'?'cache full':'processing failed',job.id,token)
     }
     processed++
+    // CPU-only parsing otherwise keeps cancellation and the desktop UI waiting.
+    if (parseSource && processed%8===0) await new Promise(resolve=>setImmediate(resolve))
   }
   return {processed}
 }

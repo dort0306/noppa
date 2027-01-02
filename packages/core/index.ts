@@ -4,7 +4,7 @@ import { worker } from './jobs.ts'
 import { installInference } from './inference.ts'
 import { configureInference, enhance, inferenceStatus } from './enhance.ts'
 import { correct } from './recognition.ts'
-import { authorize, search, localized, setTmdbToken, tmdbToken, type Provider } from './metadata.ts'
+import { authorize, search, localized, setTmdbToken, tmdbToken, validateTmdbToken, type Provider } from './metadata.ts'
 import { atomic, migrate } from './schema.ts'
 import { createPlan, report, type EventKind } from './playback.ts'
 import { DatabaseSync } from 'node:sqlite'
@@ -13,6 +13,7 @@ import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { scan } from './scanner.ts'
 import { presentation, scrape, scrapeOptions } from './artwork.ts'
+import { automatic, batch, reviewState, rules, setLocalOnly, type BatchProgress } from './batch.ts'
 
 /** Owns a SQLite connection. Wait for active scans before closing it. */
 export class Library {
@@ -62,16 +63,25 @@ export class Library {
     return this.db.prepare(`WITH gallery AS (
       SELECT i.id,i.title,i.episode,i.season,i.recognition,i.work,i.rowid AS added,p.position_ms,p.watched,
         coalesce(p.position_ms>0 AND p.watched=0,0) AS continuing,
+        CASE WHEN $section='series' THEN (SELECT cluster FROM series_clusters WHERE id=i.id) ELSE i.id END AS cluster,
+        (SELECT r.reason FROM match_reviews r WHERE r.item=i.id AND r.revision=i.revision
+          AND NOT EXISTS(SELECT 1 FROM presentations m WHERE m.owner=coalesce(i.work,i.id) AND m.provider=r.provider)
+          ORDER BY r.rowid DESC LIMIT 1) AS issue,
         (SELECT poster FROM presentations WHERE owner=coalesce(i.work,i.id) AND poster IS NOT NULL ORDER BY rowid DESC LIMIT 1) AS poster,
         (SELECT score FROM presentations WHERE owner=coalesce(i.work,i.id) AND score IS NOT NULL ORDER BY rowid DESC LIMIT 1) AS score,
         (SELECT gallery_filename(e.path) FROM bindings b JOIN evidence e ON e.asset=b.asset WHERE b.item=i.id LIMIT 1) AS filename,
         (SELECT a.thumbnail FROM bindings b JOIN analysis a ON a.asset=b.asset
           WHERE b.item=i.id AND a.thumbnail IS NOT NULL LIMIT 1) AS thumbnail
       FROM items i LEFT JOIN playback p ON p.item=i.id WHERE i.archived=0
-        AND ($section!='review' OR NOT EXISTS(SELECT 1 FROM locks WHERE item=i.id AND field='title'))
-    ) SELECT * FROM gallery WHERE ($section!='continue' OR continuing)
+        AND ($section!='review' OR (NOT EXISTS(SELECT 1 FROM locks WHERE item=i.id)
+          AND NOT EXISTS(SELECT 1 FROM local_only WHERE item=i.id) AND
+          (issue IS NOT NULL OR NOT EXISTS(SELECT 1 FROM presentations WHERE owner=coalesce(i.work,i.id)))))
+    ), ranked AS (SELECT *,count(*) OVER(PARTITION BY cluster) AS episodeCount,
+      row_number() OVER(PARTITION BY cluster ORDER BY continuing DESC,season,episode,id) AS ordinal
+      FROM gallery WHERE ($section!='continue' OR continuing)
       AND ($section!='movies' OR episode IS NULL) AND ($section!='series' OR episode IS NOT NULL)
-      AND ($query='' OR instr(lower(coalesce(title,'')||' '||coalesce(filename,'')),lower($query))>0)
+      AND ($query='' OR instr(lower(coalesce(title,'')||' '||coalesce(filename,'')),lower($query))>0))
+      SELECT * FROM ranked WHERE ordinal=1
       ORDER BY CASE WHEN $section='home' THEN continuing END DESC,added DESC LIMIT 49 OFFSET $offset`)
       .all({$section:section,$query:query,$offset:offset})
   }
@@ -88,6 +98,8 @@ export class Library {
       WHERE anchor.id=? AND anchor.archived=0 AND i.archived=0 AND (
         i.id=anchor.id OR i.work=anchor.work OR
         (anchor.work IS NULL AND i.work IS NULL AND i.episode IS NOT NULL AND anchor.episode IS NOT NULL
+          AND ((SELECT cluster FROM series_clusters WHERE id=i.id)=(SELECT cluster FROM series_clusters WHERE id=anchor.id)
+            OR NOT EXISTS(SELECT 1 FROM presentations WHERE owner IN (i.id,anchor.id)))
           AND i.title=anchor.title AND trim(i.title)<>'' AND EXISTS (
             SELECT 1 FROM bindings b JOIN locations l ON l.asset=b.asset
             JOIN locations other ON other.source=l.source JOIN bindings sibling ON sibling.asset=other.asset
@@ -170,6 +182,14 @@ export class Library {
   authorize(source:string,provider:Provider,enable:boolean) { return authorize(this.db,source,provider,enable) }
   setTmdbToken(value:string) { setTmdbToken(this.db,value) }
   hasTmdbToken() { return !!tmdbToken(this.db) }
+  validateTmdbToken(request=fetch) { return validateTmdbToken(this.db,request) }
+  scrapeRules() { return rules(this.db) }
+  automatic(source:string,provider:Provider,enabled:boolean) { automatic(this.db,source,provider,enabled) }
+  batch(source:string,provider:Provider,signal:AbortSignal,progress:(state:BatchProgress)=>void,request=fetch) {
+    return batch(this.db,source,provider,signal,progress,request)
+  }
+  reviewState(item:string) {return reviewState(this.db,item)}
+  setLocalOnly(item:string,revision:number,enabled:boolean) { setLocalOnly(this.db,item,revision,enabled) }
   installInference(archive:string,signal:AbortSignal) { return installInference(archive,signal) }
   configureInference(enable:boolean,budget?:number) { return configureInference(this.db,enable,budget) }
   inferenceStatus() { return inferenceStatus(this.db) }

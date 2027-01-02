@@ -17,10 +17,27 @@ export function setTmdbToken(db:DatabaseSync,value:string) {
   db.prepare(`UPDATE grants SET token=lower(hex(randomblob(16))),
     until_ms=CASE WHEN until_ms=? THEN 0 ELSE until_ms END WHERE provider='tmdb'`).run(Number.MAX_SAFE_INTEGER)
 }
+
+/** Test only the current credential. No library identifiers or titles are sent. */
+export async function validateTmdbToken(db:DatabaseSync,request=fetch) {
+  const token=tmdbToken(db)
+  if (!token) return 'missing'
+  try {
+    const response=await request('https://api.themoviedb.org/3/authentication',{
+      headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(12000),redirect:'error'
+    })
+    if (tmdbToken(db)!==token) return 'changed'
+    if (response.status===401 || response.status===403) return 'invalid'
+    if (response.status===429) return 'limited'
+    if (response.ok && (await response.json() as {success?:boolean}).success===true) return 'valid'
+  } catch { /* Do not expose network diagnostics or request headers. */ }
+  return 'unavailable'
+}
 export function authorize(db:DatabaseSync,source:string,provider:Provider,enable:boolean) {
   if (!['bangumi','tmdb'].includes(provider) || typeof enable!=='boolean') throw Error('Invalid grant')
   // Rotate the grant even on reauthorization to discard all earlier responses.
-  if (enable) db.prepare('INSERT OR REPLACE INTO grants VALUES(?,?,?,0)').run(source,provider,randomUUID())
+  if (enable) db.prepare(`INSERT INTO grants VALUES(?,?,?,0) ON CONFLICT(source,provider)
+    DO UPDATE SET token=excluded.token,until_ms=0`).run(source,provider,randomUUID())
   else db.prepare('DELETE FROM grants WHERE source=? AND provider=?').run(source,provider)
   return {source,provider,enable}
 }
@@ -36,7 +53,7 @@ export function localized(db:DatabaseSync,item:string,language:string) {
   return row
 }
 
-type Hit = {id:number,name?:string,name_cn?:string,title?:string,date?:string,release_date?:string,first_air_date?:string}
+type Hit = {id:number,name?:string,name_cn?:string,title?:string,original_name?:string,original_title?:string,date?:string,release_date?:string,first_air_date?:string}
 
 /** Search with validated filename evidence or an explicitly submitted title.
  * Scanning and browsing never trigger a provider request. */
@@ -130,8 +147,8 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
       WHERE i.id=? AND i.revision=? AND e.id=?`).get(item,input.currentRevision,input.evidence)) throw Error('Stale metadata')
     // Save only fields needed to recompute per-item conflicts. Do not cache empty results.
     if (!cached && unique.size) {
-      const compact=Array.from(unique.values(),({id,name,name_cn,title,date,first_air_date,release_date})=>
-        ({id,name,name_cn,title,date,first_air_date,release_date}))
+      const compact=Array.from(unique.values(),({id,name,name_cn,title,original_name,original_title,date,first_air_date,release_date})=>
+        ({id,name,name_cn,title,original_name,original_title,date,first_air_date,release_date}))
       db.prepare('INSERT OR REPLACE INTO search_cache VALUES(?,?,?)').run(key,JSON.stringify(compact),Date.now())
     }
     const ids:string[]=[]
@@ -141,8 +158,10 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
       const external = (bgm?'subject':category)+':'+hit.id
       const date = hit.date || hit.first_air_date || hit.release_date
       const reasons = [unique.size>1?'ambiguous':'review']
+      if (date && /^\d{4}/.test(date)) reasons.push('released '+date.slice(0,4))
       if (year && date && !date.startsWith(year)) reasons.push('year conflict')
-      if (![hit.name,hit.name_cn,hit.title].includes(title)) reasons.push('title differs')
+      if (year && !date) reasons.push('year unknown')
+      if (![hit.name,hit.name_cn,hit.title,hit.original_name,hit.original_title].includes(title)) reasons.push('title differs')
       if (input.season!=null || input.episode!=null) reasons.push('numbering unverified')
       const existing=cached && db.prepare(`SELECT id FROM candidates WHERE item=? AND evidence=? AND
         provider=? AND external=? AND language=? AND title=? AND reason=? ORDER BY rowid DESC`)

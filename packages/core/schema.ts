@@ -140,6 +140,26 @@ export const steps = [
       released TEXT, score REAL, votes INTEGER, poster TEXT REFERENCES artwork,
       backdrop TEXT REFERENCES artwork, UNIQUE(owner,provider));
   `,
+  `
+    CREATE TABLE auto_scrape(source TEXT REFERENCES sources,provider TEXT,
+      PRIMARY KEY(source,provider));
+    CREATE TRIGGER revoke_auto AFTER DELETE ON grants BEGIN
+      DELETE FROM auto_scrape WHERE source=old.source AND provider=old.provider;
+    END;
+    CREATE TABLE match_reviews(item TEXT REFERENCES items,source TEXT REFERENCES sources,provider TEXT,
+      revision INTEGER,reason TEXT,candidates TEXT,PRIMARY KEY(item,source,provider));
+    CREATE TABLE local_only(item TEXT PRIMARY KEY REFERENCES items);
+    CREATE INDEX binding_by_asset ON bindings(asset,item);
+    CREATE INDEX location_by_asset ON locations(asset,source);
+    -- A display cluster is not a Work. Never collapse unrelated files by title alone.
+    CREATE VIEW series_clusters AS
+      SELECT i.id,coalesce(i.work,
+        (SELECT json_array(l.source,l.parent,i.title,p.provider,p.external)
+          FROM bindings b JOIN locations l ON l.asset=b.asset JOIN presentations p ON p.owner=i.id
+          WHERE b.item=i.id AND l.state='available' AND i.episode IS NOT NULL
+          ORDER BY p.provider,l.source,l.parent LIMIT 1),i.id) cluster
+      FROM items i WHERE i.archived=0;
+  `,
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */
