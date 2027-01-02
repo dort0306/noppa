@@ -21,6 +21,8 @@ export type EngineOpenRequest = {
   session: string
   path: string
   resumeMs: number
+  /** Lower file-time bound in milliseconds for players with a local seek bar. */
+  startMs?: number
   endMs?:number|null
 }
 
@@ -178,6 +180,7 @@ export class PlaybackController {
     const part=plan.parts?.[plan.index??0]
     return this.options.engine.open({
       session:plan.session,path:plan.path,resumeMs:plan.resumeMs,
+      ...(part?.startMs ? {startMs:part.startMs} : {}),
       ...(part?.endMs!=null?{endMs:part.endMs}:{})
     },event=>{ if (generation===this.loadId) this.handleEvent(event) })
   }

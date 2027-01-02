@@ -10,6 +10,7 @@
     "node": ">=24.17.0"
   },
   "scripts": {
+    "desktop": "node apps/desktop/main.ts",
     "cli": "node apps/cli/main.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json"

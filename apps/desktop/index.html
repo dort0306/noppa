@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Noppa</title>
+<style>
+*{box-sizing:border-box}body{margin:0;display:grid;grid-template-columns:260px 1fr;height:100vh;background:#101216;color:#f5f6fa;font:14px "Segoe UI","Microsoft YaHei",sans-serif}
+aside,main{display:flex;flex-direction:column;min-width:0;min-height:0;padding:22px;gap:16px}aside{background:#181b21;border-right:1px solid #292d34}
+h1{margin:0 0 12px;font-size:24px;letter-spacing:-1px}h1 b{color:#8ee2c3}small,output{color:#aab3c0}nav,header,footer{display:flex;align-items:center;gap:10px}
+button,select{border:0;border-radius:8px;padding:10px 12px;color:inherit;background:#292e37;cursor:pointer;font:inherit}button:hover,select:hover{background:#38404b}button:disabled{opacity:.42;cursor:default}
+#list{flex:1;overflow:auto}#list button{display:block;text-align:left;width:100%;margin-bottom:5px;background:transparent;overflow-wrap:anywhere}#list button:hover{background:#272c34}#list button.active,#play{background:#8ee2c3;color:#10261f}
+#screen{position:relative;background:#070809;flex:1;min-height:0;border-radius:12px;overflow:hidden;display:grid;place-items:center}#video{position:absolute;inset:0}
+strong{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}input{flex:1;min-width:40px;accent-color:#8ee2c3}select{max-width:140px}#clock{font-variant-numeric:tabular-nums}
+</style>
+<aside><h1><b>▶</b> Noppa</h1><small>媒体库</small><div id="list"></div><nav><button id="prev">上一页</button><button id="next">下一页</button></nav></aside>
+<main><header><strong id="title">选择一个条目</strong><select id="cut" aria-label="版本"></select><button id="play" disabled>播放</button><button id="native" disabled>备用播放</button></header>
+<section id="screen"><small id="empty">Noppa</small><div id="video"></div></section>
+<footer><button id="pause" disabled>暂停</button><input type="range" id="seek" aria-label="定位" disabled><span id="clock">00:00</span><button id="stop" disabled>停止</button><button id="full">全屏</button></footer>
+<output id="status">默认 libmedia · 备用 WebView2 + libmpv</output></main>
+<script src="avplayer.js"></script><script type="module" src="renderer.js"></script></html>

@@ -10,8 +10,8 @@
 
 ## 第一批建议任务
 
-1. Windows 先跑通从库中选择条目及版本、打开播放器、关闭并重启续播。复用 CLI 的播放操作和客户端控制器，Core 独占数据库。沿用 libmpv、原生 libass 和透明 WebView2 Vue 层。用 apps/native-lab 验证交互，生产宿主语言留待选型。
-2. 从 Bridge.cs 和 overlay.js 核对状态与命令。先测键盘和鼠标切换音轨、内外挂 ASS、全屏和焦点恢复。保留外部 mpv 对照。切换资源后丢弃上次加载的事件。
+1. Windows 先跑通从库中选择条目及版本、打开播放器、关闭并重启续播。复用 CLI 的播放操作和客户端控制器，Core 独占数据库。桌面采用 Electron + TypeScript，默认用 libmedia 播放。透明 WebView2 + 本地 libmpv 作为手动备用方案。
+2. 优先实现 libmedia 控制，再与备用宿主 Bridge.cs 和 overlay.js 核对状态与命令。先测键盘和鼠标切换音轨、内外挂 ASS、全屏和焦点恢复。保留外部 mpv 对照。切换资源后丢弃上次加载的事件。
 3. 接入章节或人工标记跳过，5 秒内可撤销。测试跨段、过期、切集、回拖后的进度。加入本地 XML 弹幕，验证暂停、变速与定位后同步，默认关闭外部匹配。
 
 ## A15 记录模板
@@ -23,3 +23,15 @@
 | Windows | 待测 | 多音轨 MKV、附件字体、透明层输入、多屏 DPI、全屏退出 |
 | macOS | 待测 | 宿主合成、焦点与快捷键 |
 | Linux | 待测 | 窗口系统、合成与焦点 |
+
+## 桌面开发版
+
+在仓库根目录用 Node 24.17.0 运行 npm.cmd run desktop。使用 CLI 已扫描的 NOPPA_DB，未设置时沿用默认库。旧库可能升级，请先用隔离库。Node 端运行 Core 和仅监听回环的临时 HTTP 服务，Electron 沙箱页面按每次加载生成的随机地址读取媒体。关闭窗口后退出服务。
+
+本版使用本机已有实验资源，npm ci 不会安装它们。Windows 实测 Electron 30.5.1，仅用于本地验证。发布前需固定受支持的 Electron 版本、配套解码资源及其授权和打包方式。
+
+- NOPPA_ELECTRON 指向 Electron 可执行文件，默认 .temp/electron/electron.exe。
+- NOPPA_LAB 默认 .temp/attachment-control，其下需要 vendor/node_modules/@libmedia/avplayer/dist/umd 中的 avplayer.js 和数字分块，以及 libmedia/dist 下 decode、scale、resample、stretchpitch 的 SIMD wasm 文件。
+- 备用播放调用已有 Windows 独立宿主。按 apps/native-lab/build.ps1 准备依赖并设置 NOPPA_NATIVE_HOST。解码失败后手动选择，避免重复启动会话。
+
+在隔离库设置 NOPPA_DESKTOP_SMOKE=1 后运行 npm.cmd run desktop 会隐藏窗口，播放第一项并写入测试进度。仅在临时库使用，完成后移除该环境变量。Windows 上使用 FFmpeg libopenh264 生成 12 秒 320×180、30 fps 无声 MP4，三次独立启动停止位置为 600、1200、1800 毫秒，均未看完。此测试验证播放时钟推进与检查点持久化，未测首帧定位误差、声音、字幕、真实分段、备用入口或其他平台。
