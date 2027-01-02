@@ -1,12 +1,12 @@
 /// <reference lib="dom" />
-export {}
+import { attach, type Tracks } from './controls.ts'
+let detach: (()=>void) | undefined
 type Load = {key:string,media:string,resumeMs:number,startMs?:number,endMs?:number}
-type Player = {
+type Player = Tracks & {
   currentTime:bigint
   load(url:string):Promise<void>
   play():Promise<void>
   pause():Promise<void>
-  seek(ms:bigint):Promise<void>
   getDuration():bigint
   on(event:string,handler:()=>void):void
   destroy():Promise<void>
@@ -18,7 +18,7 @@ const get = (id:string)=>document.getElementById(id)!
 const button = (id:string)=>get(id) as HTMLButtonElement
 const cut = get('cut') as HTMLSelectElement
 const seek = get('seek') as HTMLInputElement
-const smoke = location.search === '?smoke'
+const smoke = location.search === '?smoke' || location.search === '?tracks'
 let selected = '', offset = 0, busy = false, paused = false
 let active:Player | undefined
 let load:Load | undefined
@@ -82,6 +82,8 @@ function finish(kind:string) {
   const current = load, player = active
   previousKey = current.key
   load = active = undefined
+  detach?.()
+  detach = undefined
   clearInterval(timer)
   controls()
   const ms = player ? Number(player.currentTime) : undefined
@@ -118,7 +120,11 @@ async function open(current:Load) {
   await report(current,'started')
   paused = false
   controls()
-  get('status').textContent = 'libmedia · 空格暂停或继续'
+  detach = attach(player)
+  if (location.search==='?tracks') {
+    const {verify}=await import('./verify.ts')
+    void verify(player).catch(fail)
+  }
   timer = window.setInterval(()=>{
     if (paused || active!==player) return
     const ms = Number(player.currentTime)
@@ -127,7 +133,7 @@ async function open(current:Load) {
     if (!seek.matches(':active')) seek.value = String(ms)
     get('clock').textContent = Math.floor(ms/60000)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0')
     void report(current,'progress',ms)
-    if (smoke && ms>current.resumeMs+500) void finish('stopped')
+    if (location.search==='?smoke' && ms>current.resumeMs+500) void finish('stopped')
   },200)
 }
 async function play(native:boolean) {
@@ -170,10 +176,6 @@ button('pause').onclick = async()=>{
   await report(load,paused?'paused':'started',Number(player.currentTime))
   controls()
 }
-seek.onchange = ()=>active?.seek(BigInt(seek.value))
 button('full').onclick = ()=>document.fullscreenElement ? document.exitFullscreen() : get('screen').requestFullscreen()
-window.onkeydown = event=>{
-  if (event.code==='Space' && active && !event.repeat) { event.preventDefault(); button('pause').click() }
-}
 window.onunhandledrejection = fail
 void page()

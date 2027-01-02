@@ -1,3 +1,4 @@
+import { cue, visible } from '../apps/desktop/danmaku.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { byteRange, MediaEngine } from '../apps/desktop/media.ts'
@@ -30,4 +31,25 @@ test('desktop loads expose only opaque media URLs and retire their event streams
   assert.deepEqual(events.map(e=>[e.session,e.seq,e.kind]),[
     ['one',1,'started'],['one',2,'progress'],['one',3,'stopped']
   ])
+})
+
+
+test('XML comment fields reject malformed records and preserve text as plain data',()=>{
+  assert.deepEqual(cue('1.25,1,90,255,0',' <tag> '),{
+    ms:1250,mode:1,size:36,color:'#0000ff',text:'<tag>'
+  })
+  for (const fields of ['','-1,1,25,0','0,7,25,0','0,4,,1','0,5,24,16777216','NaN,1,25,0'])
+    assert.equal(cue(fields,'example'),undefined)
+})
+
+test('danmaku timing follows file time across pause, seek and fixed/scroll expiry',()=>{
+  const cues=[cue('1,5,20,0','fixed')!,cue('2,1,20,0','scroll')!]
+  assert.deepEqual(visible(cues,999),[])
+  const paused=visible(cues,3000)
+  assert.equal(paused.length,2)
+  assert.equal(paused[0].progress,0.125)
+  assert.deepEqual(visible(cues,3000),paused)
+  assert.equal(visible(cues,5000).length,1)
+  assert.deepEqual(visible(cues,10000),[])
+  assert.deepEqual(visible(cues,3000),paused)
 })

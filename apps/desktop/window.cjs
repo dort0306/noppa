@@ -9,6 +9,7 @@ app.whenReady().then(async () => {
     show: !smoke, backgroundColor: '#101216',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: !smoke }
   })
+  if (smoke) win.webContents.setAudioMuted(true)
   win.setMenu(null)
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', e => e.preventDefault())
@@ -16,6 +17,7 @@ app.whenReady().then(async () => {
   if (smoke) {
     win.webContents.on('console-message', (_, level, msg) => {
       const line = typeof level === 'object' ? level.message : msg
+      if (/^CHECK [a-z -]+$/.test(line)) console.log(line)
       if (line === 'desktop-pass') app.exit(0)
       if (line === 'desktop-fail') app.exit(1)
     })

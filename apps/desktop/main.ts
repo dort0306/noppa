@@ -17,6 +17,8 @@ const electron = resolve(process.env.NOPPA_ELECTRON || '.temp/electron/electron.
 const smoke = process.env.NOPPA_DESKTOP_SMOKE === '1'
 if (smoke && !process.env.NOPPA_DB) throw Error('Smoke requires an isolated NOPPA_DB')
 if (!existsSync(electron)) throw Error('Set NOPPA_ELECTRON')
+const modules = new Map(['danmaku.ts','controls.ts',...(smoke ? ['verify.ts'] : [])].map(name=>
+  [name,stripTypeScriptTypes(readFileSync(join(root,name),'utf8'))]))
 const renderer = stripTypeScriptTypes(readFileSync(join(root,'renderer.ts'),'utf8'))
 const library = new Library(process.env.NOPPA_DB || join(homedir(),'.noppa','library.sqlite'))
 const prefix = '/' + randomUUID() + '/'
@@ -59,6 +61,7 @@ const server = createServer((req,res) => {
     if (key === 'state') return json({busy:!!controller,failed,load:engine?.describe()})
     if (key === 'items') return json(library.items(undefined,50,Number(args.get('offset'))).map(({id,title,episode}) => ({id,title,episode})))
     if (key === 'cuts') return json(library.detail(args.get('item')!).timelines.map(({id,label}) => ({id,label})))
+    if (modules.has(key)) { res.setHeader('Content-Type','text/javascript'); return res.end(modules.get(key)) }
     if (key === 'renderer.js') { res.setHeader('Content-Type','text/javascript'); return res.end(renderer) }
     let file:string | undefined
     if (key === 'index.html') file = join(root,key)
@@ -89,9 +92,9 @@ server.listen(0,'127.0.0.1',()=>{
   const address = server.address()
   if (!address || typeof address === 'string') throw Error('No desktop origin')
   origin = 'http://127.0.0.1:' + address.port
-  const url = origin + prefix + 'index.html' + (smoke ? '?smoke' : '')
+  const url = origin + prefix + 'index.html' + (smoke ? (process.env.NOPPA_TRACK_TEST === '1' ? '?tracks' : '?smoke') : '')
   const child = spawn(electron,[join(root,'window.cjs')],{
-    env:{...process.env,NOPPA_WINDOW_URL:url},stdio:'ignore'
+    env:{...process.env,NOPPA_WINDOW_URL:url},stdio:smoke ? ['ignore','inherit','ignore'] : 'ignore'
   })
   child.on('error',()=>{ process.exitCode = 1 })
   child.once('close',async code=>{

@@ -8,10 +8,21 @@ button,select{border:0;border-radius:8px;padding:10px 12px;color:inherit;backgro
 #list{flex:1;overflow:auto}#list button{display:block;text-align:left;width:100%;margin-bottom:5px;background:transparent;overflow-wrap:anywhere}#list button:hover{background:#272c34}#list button.active,#play{background:#8ee2c3;color:#10261f}
 #screen{position:relative;background:#070809;flex:1;min-height:0;border-radius:12px;overflow:hidden;display:grid;place-items:center}#video{position:absolute;inset:0}
 strong{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}input{flex:1;min-width:40px;accent-color:#8ee2c3}select{max-width:140px}#clock{font-variant-numeric:tabular-nums}
+#comments{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5}
+[hidden]{display:none!important}#tools{flex-wrap:wrap;gap:6px}#tools select{max-width:150px}#tools button,#tools select{padding:8px;font-size:13px}
+#toggle[aria-pressed=true]{color:#8ee2c3}#volume{max-width:90px}#status{font-size:12px}
 </style>
 <aside><h1><b>▶</b> Noppa</h1><small>媒体库</small><div id="list"></div><nav><button id="prev">上一页</button><button id="next">下一页</button></nav></aside>
 <main><header><strong id="title">选择一个条目</strong><select id="cut" aria-label="版本"></select><button id="play" disabled>播放</button><button id="native" disabled>备用播放</button></header>
-<section id="screen"><small id="empty">Noppa</small><div id="video"></div></section>
+<section id="screen"><small id="empty">Noppa</small><div id="video"></div><canvas id="comments"></canvas></section>
+<nav id="tools" hidden>
+<select id="audio" aria-label="音轨" title="A 切换音轨"></select>
+<select id="subs" aria-label="字幕" title="S 切换字幕"></select>
+<button id="addSub">载入字幕</button><input hidden type="file" id="subFile" accept=".srt,.ass,.ssa,.vtt">
+<button id="addXml">载入 XML</button><input hidden type="file" id="xmlFile" accept=".xml">
+<button id="toggle" aria-pressed="false" title="D">弹幕关</button>
+<label for="volume">音量</label><input id="volume" type="range" min="0" max="100" value="80">
+</nav>
 <footer><button id="pause" disabled>暂停</button><input type="range" id="seek" aria-label="定位" disabled><span id="clock">00:00</span><button id="stop" disabled>停止</button><button id="full">全屏</button></footer>
 <output id="status">默认 libmedia · 备用 WebView2 + libmpv</output></main>
 <script src="avplayer.js"></script><script type="module" src="renderer.js"></script></html>
