@@ -57,6 +57,21 @@ const server = createServer((req,res) => {
     res.setHeader('Cache-Control','no-store')
     const json = (value:unknown) => { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify(value)) }
     if (req.method === 'POST') {
+      // Only Electron main knows this capability. Neither the credential nor its
+      // encrypted bytes are sent back to the renderer.
+      if (key==='credential' && req.headers['x-noppa-import']===importKey) {
+        let value=''
+        req.setEncoding('utf8')
+        req.on('data',chunk=>{value+=chunk})
+        req.on('end',()=>{
+          if (value.length>1200 || /[^!-~]/.test(value) || cancel.signal.aborted) return reject(400)
+          try {
+            library.setTmdbToken(value)
+            json({configured:library.hasTmdbToken()})
+          } catch { reject(400) }
+        })
+        return
+      }
       // Only the native folder picker has the import capability.
       if (key==='folder' && req.headers['x-noppa-import']===importKey) {
         let folder=''
@@ -104,6 +119,7 @@ const server = createServer((req,res) => {
     }
     if (!['GET','HEAD'].includes(req.method!)) return reject(405)
     if (key === 'state') return json({busy:!!controller,failed,load:engine?.describe()})
+    if (key === 'credential') return json({configured:library.hasTmdbToken()})
     if (key==='art') {
       const image=library.artwork(args.get('id')!)
       if (!(image?.bytes instanceof Uint8Array)) return reject(404)
@@ -144,7 +160,7 @@ const server = createServer((req,res) => {
       }
       const sources=library.scrapeOptions(id).map(({id,root,grants})=>({id,name:basename(String(root)),grants}))
       return json({files:[...files.values()],cuts:timelines.map(({id,label})=>({id,label})),
-        revision:item.revision,sources,tmdb:!!process.env.NOPPA_TMDB_TOKEN,profile:library.presentation(id)})
+        revision:item.revision,sources,tmdb:library.hasTmdbToken(),profile:library.presentation(id)})
     }
     if (modules.has(key)) { res.setHeader('Content-Type','text/javascript'); return res.end(modules.get(key)) }
     if (key === 'renderer.js') { res.setHeader('Content-Type','text/javascript'); return res.end(renderer) }
@@ -180,7 +196,7 @@ server.listen(0,'127.0.0.1',()=>{
   if (!address || typeof address === 'string') throw Error('No desktop origin')
   origin = 'http://127.0.0.1:' + address.port
   const mode=process.env.NOPPA_TRACK_TEST
-  const page=mode==='1'?'tracks':['details','providers','offline'].includes(mode || '')?mode:'smoke'
+  const page=mode==='1'?'tracks':['details','providers','offline','tokenSave','tokenRead'].includes(mode || '')?mode:'smoke'
   const url = origin + prefix + 'index.html' + (smoke ? '?'+page : '')
   const env:NodeJS.ProcessEnv={...process.env,NOPPA_WINDOW_URL:url,NOPPA_IMPORT_KEY:importKey}
   delete env.NOPPA_TMDB_TOKEN

@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import type {DatabaseSync} from 'node:sqlite'
 import {atomic} from './schema.ts'
+import {tmdbToken} from './metadata.ts'
 
 type ImageData={url:string,id:string,mime:string,bytes?:Buffer}
 type Subject={
@@ -68,8 +69,9 @@ export async function scrape(db:DatabaseSync,item:string,candidate:string,revisi
     check()
     const headers:Record<string,string>={...agent}
     if (api && !bgm) {
-      if (!process.env.NOPPA_TMDB_TOKEN) throw Error('Missing TMDB credential')
-      headers.Authorization='Bearer '+process.env.NOPPA_TMDB_TOKEN
+      const credential=tmdbToken(db)
+      if (!credential) throw Error('Missing TMDB credential')
+      headers.Authorization='Bearer '+credential
     }
     const timeout=AbortSignal.timeout(15000)
     const response=await request(url,{headers,redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout})

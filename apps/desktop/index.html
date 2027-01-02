@@ -9,6 +9,11 @@
 <div id="content">
 <div id="list"></div>
 <section id="settings" hidden class="panel">
+<h3>TMDB</h3>
+<p>使用 TMDB Read Access Token。保存后立即生效，媒体源需分别授权联网。</p>
+<label>读取访问令牌<input type="password" id="tmdbToken" maxlength="1200" autocomplete="off" placeholder="输入令牌，已保存的内容不会回显"></label>
+<nav><button id="saveToken" class="primary">保存令牌</button><button id="clearToken">删除令牌</button><output id="tokenState"></output></nav>
+<hr>
 <h3>弹幕</h3><p>填写 danmu_api 部署根地址，可包含令牌路径。仅本机回环地址支持 HTTP。</p>
 <label>弹幕服务器 API 地址<input id="address" type="password" autocomplete="off" maxlength="1200" placeholder="https://example.com/token"></label>
 <label><input type="checkbox" id="auto"> 播放时自动匹配</label>

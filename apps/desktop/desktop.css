@@ -126,3 +126,5 @@ dialog::backdrop{background:#000a}
 #candidates span{flex:1;overflow-wrap:anywhere}
 #candidates small{display:block}
 #message{color:var(--accent)}
+#tmdbToken{display:block;width:100%;margin-top:8px;background:#0d0e14}
+#settings hr{border:0;border-top:1px solid var(--line);margin:26px 0}

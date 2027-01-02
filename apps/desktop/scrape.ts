@@ -55,7 +55,7 @@ export function metadata(row:{id:string,title:string,work:string|null,workTitle:
       const missing=provider()==='tmdb' && !details.tmdb
       field('category').hidden=provider()==='bangumi'
       button('grant').textContent=allowed()?'撤销此源授权':'授权此源使用 '+names[provider()]
-      get('permission').textContent=(allowed()?'已授权':'未授权')+(missing?' · 请设置 NOPPA_TMDB_TOKEN 后重启桌面端':'')
+      get('permission').textContent=(allowed()?'已授权':'未授权')+(missing?' · 请先在设置中保存 TMDB 令牌':'')
       button('reload').disabled=!allowed() || missing
       message.textContent=prior()?'当前资料 · '+prior()!.title+' · '+prior()!.external:''
     }

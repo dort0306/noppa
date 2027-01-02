@@ -10,7 +10,7 @@ app.whenReady().then(async () => {
     webPreferences: { preload:join(__dirname,'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: !smoke }
   })
   if (smoke) win.webContents.setAudioMuted(true)
-  register(win,smoke)
+  await register(win,smoke)
   win.setMenu(null)
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', e => e.preventDefault())
@@ -49,7 +49,20 @@ const {serviceRoot,danmu}=require('./service.cjs')
 
 // Store only an OS-encrypted blob outside the catalog. Tests never read the
 // regular profile or contact a configured provider.
-function register(win,smoke) {
+async function register(win,smoke) {
+  // Smoke runs get a separate profile, including across a test restart.
+  const tokenPath=join(smoke ? require('node:path').dirname(process.env.NOPPA_DB) : app.getPath('userData'),'noppa-tmdb.bin')
+  const endpoint=new URL('credential',process.env.NOPPA_WINDOW_URL)
+  async function publish(value) {
+    const result=await fetch(endpoint,{method:'POST',body:value,redirect:'error',
+      headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY}})
+    if (!result.ok) throw Error()
+  }
+  let tokenError=false
+  if (fs.existsSync(tokenPath)) {
+    try { await publish(safeStorage.decryptString(fs.readFileSync(tokenPath))) }
+    catch { tokenError=true }
+  }
   const path=join(app.getPath('userData'),'noppa-danmu.bin')
   // A cover is a disposable UI asset keyed by Work or, for ungrouped media,
   // by item. Never write alongside the original video or import the source path.
@@ -65,6 +78,24 @@ function register(win,smoke) {
     if (event.sender!==win.webContents || event.senderFrame!==win.webContents.mainFrame ||
         event.senderFrame.url!==process.env.NOPPA_WINDOW_URL) return null
     try {
+      if (action==='token' || action==='saveToken' || action==='clearToken') {
+        if (action==='saveToken') {
+          const value=data.value.trim().replace(/^Bearer\s+/i,'')
+          if (!/^[!-~]{1,1200}$/.test(value) || !safeStorage.isEncryptionAvailable() ||
+              process.platform==='linux' && safeStorage.getSelectedStorageBackend?.()==='basic_text') throw Error()
+          fs.writeFileSync(tokenPath+'.tmp',safeStorage.encryptString(value),{mode:0o600})
+          fs.renameSync(tokenPath+'.tmp',tokenPath)
+          tokenError=true
+          await publish(value)
+          tokenError=false
+        } else if (action==='clearToken') {
+          fs.rmSync(tokenPath,{force:true})
+          await publish('')
+          tokenError=false
+        }
+        const {configured}=await (await fetch(endpoint)).json()
+        return {saved:fs.existsSync(tokenPath),configured,tokenError}
+      }
       if (action==='cover' || action==='saveCover') {
         if (!/^[a-f0-9-]{36}$/.test(data.id)) throw Error()
         const file=join(directory,data.id+'.jpg')

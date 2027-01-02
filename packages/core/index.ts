@@ -4,7 +4,7 @@ import { worker } from './jobs.ts'
 import { installInference } from './inference.ts'
 import { configureInference, enhance, inferenceStatus } from './enhance.ts'
 import { correct } from './recognition.ts'
-import { authorize, search, localized, type Provider } from './metadata.ts'
+import { authorize, search, localized, setTmdbToken, tmdbToken, type Provider } from './metadata.ts'
 import { atomic, migrate } from './schema.ts'
 import { createPlan, report, type EventKind } from './playback.ts'
 import { DatabaseSync } from 'node:sqlite'
@@ -168,6 +168,8 @@ export class Library {
   confirm(item:string,revision:number,candidate:string) { return this.edit(item,revision,'match',candidate) }
   unlock(item:string,revision:number,field:string) { return correct(this.db,item,revision,field,null,true) }
   authorize(source:string,provider:Provider,enable:boolean) { return authorize(this.db,source,provider,enable) }
+  setTmdbToken(value:string) { setTmdbToken(this.db,value) }
+  hasTmdbToken() { return !!tmdbToken(this.db) }
   installInference(archive:string,signal:AbortSignal) { return installInference(archive,signal) }
   configureInference(enable:boolean,budget?:number) { return configureInference(this.db,enable,budget) }
   inferenceStatus() { return inferenceStatus(this.db) }

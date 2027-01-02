@@ -5,6 +5,18 @@ import { enhance, localInput } from './enhance.ts'
 import type { Reviewer } from './inference.ts'
 
 export type Provider = 'bangumi'|'tmdb'
+// Desktop credentials live only in memory. The CLI retains its environment fallback.
+const credentials=new WeakMap<DatabaseSync,string>()
+export function tmdbToken(db:DatabaseSync) {
+  return credentials.get(db) || process.env.NOPPA_TMDB_TOKEN
+}
+export function setTmdbToken(db:DatabaseSync,value:string) {
+  if (value) credentials.set(db,value)
+  else credentials.delete(db)
+  // Invalidate outstanding replies and release only authentication failures, not 429s.
+  db.prepare(`UPDATE grants SET token=lower(hex(randomblob(16))),
+    until_ms=CASE WHEN until_ms=? THEN 0 ELSE until_ms END WHERE provider='tmdb'`).run(Number.MAX_SAFE_INTEGER)
+}
 export function authorize(db:DatabaseSync,source:string,provider:Provider,enable:boolean) {
   if (!['bangumi','tmdb'].includes(provider) || typeof enable!=='boolean') throw Error('Invalid grant')
   // Rotate the grant even on reauthorization to discard all earlier responses.
@@ -67,7 +79,7 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
   const auth = grant()
   if (!cached && (!auth || auth.token!==originalGrant)) throw Error('Provider disabled or paused')
   const bgm = provider==='bangumi'
-  const token = process.env.NOPPA_TMDB_TOKEN
+  const token = tmdbToken(db)
   if (!cached && !bgm && !token) throw Error('Missing TMDB credential')
   const headers:Record<string,string> = {'User-Agent':'dort0306/noppa/1.0 (https://github.com/dort0306/noppa)',
     'Content-Type':'application/json'}

@@ -187,3 +187,7 @@ gallery(smoke,async(row)=>{
     if (smoke) await play(false)
   } catch { fail() }
 })
+
+if (location.search==='?tokenSave' || location.search==='?tokenRead') {
+  void import('./verify.ts').then(v=>v.verifyToken()).catch(()=>console.log('desktop-fail'))
+}

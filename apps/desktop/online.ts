@@ -12,6 +12,21 @@ export async function invoke<T>(action:string,data?:unknown):Promise<T> {
 }
 
 export async function settings() {
+  const token=input('tmdbToken')
+  async function configure(action:string) {
+    const value=token.value.trim()
+    if (action==='saveToken' && !value) { get('tokenState').textContent='请输入令牌。';return }
+    token.value=''
+    input('saveToken').disabled=input('clearToken').disabled=true
+    try {
+      const state=await invoke<{saved:boolean,configured:boolean,tokenError:boolean}>(action,action==='saveToken'?{value}:{})
+      get('tokenState').textContent=state.tokenError?'读取令牌失败，请重新保存。':state.saved?'已加密保存':state.configured?'使用环境变量':'未配置'
+    } catch {get('tokenState').textContent='保存或加载失败，请检查令牌及系统加密服务。'}
+    finally {input('saveToken').disabled=input('clearToken').disabled=false}
+  }
+  get('saveToken').onclick=()=>configure('saveToken')
+  get('clearToken').onclick=()=>configure('clearToken')
+  await configure('token')
   const address=input('address'),auto=input('auto')
   async function update(action:string,clear=false) {
     try {

@@ -174,3 +174,21 @@ export async function verifyProviders(offline:boolean) {
   await check('library artwork',()=>!!get('list').querySelector('mark') && (get('list').querySelector('img')?.naturalWidth || 0)>0)
   console.log('desktop-pass')
 }
+
+export async function verifyToken() {
+  document.querySelector<HTMLElement>('#sections button:last-child')!.click()
+  const status=()=>get('tokenState').textContent
+  const input=get('tmdbToken') as HTMLInputElement
+  if (location.search==='?tokenSave') {
+    await check('no saved token',()=>status()==='未配置')
+    input.value='Bearer noppa-fixture-only'
+    get('saveToken').click()
+    await check('encrypted token',()=>status()==='已加密保存' && !input.value)
+  } else {
+    await check('reopened token',()=>status()==='已加密保存' && !input.value)
+    if (!(await (await fetch('credential')).json()).configured) throw Error('Not loaded')
+    get('clearToken').click()
+    await check('removed token',()=>status()==='未配置')
+  }
+  console.log('desktop-pass')
+}
