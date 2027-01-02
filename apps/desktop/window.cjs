@@ -6,10 +6,11 @@ app.whenReady().then(async () => {
   const smoke = process.env.NOPPA_DESKTOP_SMOKE === '1'
   const win = new BrowserWindow({
     width: 1160, height: 740, minWidth: 780, minHeight: 480,
-    show: !smoke, backgroundColor: '#101216',
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: !smoke }
+    show: !smoke, backgroundColor: '#0a0b10',
+    webPreferences: { preload:join(__dirname,'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: !smoke }
   })
   if (smoke) win.webContents.setAudioMuted(true)
+  register(win,smoke)
   win.setMenu(null)
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', e => e.preventDefault())
@@ -26,3 +27,48 @@ app.whenReady().then(async () => {
   await win.loadURL(process.env.NOPPA_WINDOW_URL)
 }).catch(() => app.exit(1))
 app.on('window-all-closed', () => app.quit())
+const {ipcMain,safeStorage,dialog}=require('electron')
+const {join}=require('node:path')
+const fs=require('node:fs')
+const {serviceRoot,danmu}=require('./service.cjs')
+
+// Store only an OS-encrypted blob outside the catalog. Tests never read the
+// regular profile or contact a configured provider.
+function register(win,smoke) {
+  const path=join(app.getPath('userData'),'noppa-danmu.bin')
+  let config={address:'',auto:false}
+  let unreadable=false
+  if (!smoke && fs.existsSync(path)) {
+    try { config=JSON.parse(safeStorage.decryptString(fs.readFileSync(path))) }
+    catch { unreadable=true }
+  }
+  ipcMain.handle('desktop',async(event,action,data={})=>{
+    if (event.sender!==win.webContents || event.senderFrame!==win.webContents.mainFrame ||
+        event.senderFrame.url!==process.env.NOPPA_WINDOW_URL) return null
+    try {
+      if (action==='folder' && !smoke) {
+        const selection=await dialog.showOpenDialog(win,{properties:['openDirectory']})
+        if (selection.canceled) return false
+        const response=await fetch(new URL('folder',process.env.NOPPA_WINDOW_URL),{
+          method:'POST',body:selection.filePaths[0],headers:{'X-Noppa-Import':process.env.NOPPA_IMPORT_KEY}
+        })
+        if (!response.ok) throw Error()
+        return await response.json()
+      }
+      if (action==='save' && !smoke) {
+        const address=data.clear ? '' : data.address ? serviceRoot(data.address) : config.address
+        const next={address,auto:!!address && data.auto===true}
+        if (address) {
+          if (!safeStorage.isEncryptionAvailable() || process.platform==='linux' && safeStorage.getSelectedStorageBackend?.()==='basic_text') throw Error()
+          fs.writeFileSync(path+'.tmp',safeStorage.encryptString(JSON.stringify(next)),{mode:0o600})
+          fs.renameSync(path+'.tmp',path)
+        } else if (data.clear) fs.rmSync(path,{force:true})
+        else throw Error()
+        config=next
+        unreadable=false
+      }
+      if (action==='settings' || action==='save') return {configured:!!config.address,auto:config.auto,unreadable}
+      return await danmu(config,action,data)
+    } catch { return {failed:true} }
+  })
+}

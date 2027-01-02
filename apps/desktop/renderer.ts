@@ -1,5 +1,8 @@
 /// <reference lib="dom" />
 import { attach, type Tracks } from './controls.ts'
+import { gallery } from './gallery.ts'
+import type { Media } from './online.ts'
+let media:Media
 let detach: (()=>void) | undefined
 type Load = {key:string,media:string,resumeMs:number,startMs?:number,endMs?:number}
 type Player = Tracks & {
@@ -19,7 +22,7 @@ const button = (id:string)=>get(id) as HTMLButtonElement
 const cut = get('cut') as HTMLSelectElement
 const seek = get('seek') as HTMLInputElement
 const smoke = location.search === '?smoke' || location.search === '?tracks'
-let selected = '', offset = 0, busy = false, paused = false
+let selected = '', busy = false, paused = false
 let active:Player | undefined
 let load:Load | undefined
 let timer:number | undefined
@@ -38,39 +41,11 @@ function fail() {
 }
 function controls() {
   button('play').disabled = button('native').disabled = !selected || busy
+  button('back').disabled=busy
   cut.disabled = busy
   button('pause').disabled = button('stop').disabled = seek.disabled = !active
   button('pause').textContent = paused ? '继续' : '暂停'
 }
-async function page() {
-  const rows = await api<{id:string,title:string,episode:number}[]>('items?offset='+offset)
-  get('list').replaceChildren()
-  button('prev').disabled = !offset
-  button('next').disabled = rows.length < 50
-  if (!rows.length) get('list').textContent = offset ? '没有更多条目' : '媒体库为空，请先用 CLI 扫描目录。'
-  for (const row of rows) {
-    const entry = document.createElement('button')
-    entry.textContent = (row.title || '未命名 · '+row.id.slice(0,6)) + (row.episode == null ? '' : '  E'+row.episode)
-    entry.onclick = async ()=>{
-      if (busy) return
-      selected = ''
-      controls()
-      get('list').querySelector('.active')?.classList.remove('active')
-      entry.classList.add('active')
-      const cuts = await api<{id:string,label:string}[]>('cuts?item='+row.id)
-      if (!entry.isConnected || !entry.classList.contains('active')) return
-      selected = row.id
-      get('title').textContent = entry.textContent
-      cut.replaceChildren(...cuts.map(c=>new Option(c.label,c.id)))
-      cut.hidden = !cuts.length
-      controls()
-      if (smoke) await play(false)
-    }
-    get('list').append(entry)
-  }
-  if (smoke) get('list').querySelector('button')?.click()
-}
-
 // Serialize reports so an earlier sample cannot arrive after a stop or backward seek.
 function report(current:Load,kind:string,ms?:number) {
   const path = current.key+'?kind='+kind+(ms == null ? '' : '&ms='+ms)
@@ -120,7 +95,7 @@ async function open(current:Load) {
   await report(current,'started')
   paused = false
   controls()
-  detach = attach(player)
+  detach = attach(player,media)
   if (location.search==='?tracks') {
     const {verify}=await import('./verify.ts')
     void verify(player).catch(fail)
@@ -161,8 +136,6 @@ async function play(native:boolean) {
   } catch { fail() }
   finally { busy = false; controls() }
 }
-button('prev').onclick = ()=>{ offset-=50; void page() }
-button('next').onclick = ()=>{ offset+=50; void page() }
 button('play').onclick = ()=>play(false)
 button('native').onclick = ()=>play(true)
 button('stop').onclick = ()=>finish('stopped')
@@ -178,4 +151,25 @@ button('pause').onclick = async()=>{
 }
 button('full').onclick = ()=>document.fullscreenElement ? document.exitFullscreen() : get('screen').requestFullscreen()
 window.onunhandledrejection = fail
-void page()
+gallery(smoke,async(row,label)=>{
+  selected=''
+  controls()
+  get('title').textContent=label
+  get('empty').textContent=label
+  get('status').textContent='默认 libmedia · 备用 WebView2 + libmpv'
+  seek.value='0'
+  get('clock').textContent='00:00'
+  // Block navigation until the version list belongs to the selected item.
+  button('back').disabled=true
+  cut.replaceChildren()
+  let cuts:{id:string,label:string}[]
+  try { cuts=await api<{id:string,label:string}[]>('cuts?item='+row.id) }
+  catch { fail(); return }
+  finally { button('back').disabled=false }
+  media=row
+  selected=row.id
+  cut.replaceChildren(...cuts.map(c=>new Option(c.label,c.id)))
+  cut.hidden=!cuts.length
+  controls()
+  if (smoke) await play(false)
+})

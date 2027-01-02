@@ -1,3 +1,4 @@
+import {online,type Media} from './online.ts'
 import { draw, parseXml, type Cue } from './danmaku.ts'
 
 export type Tracks = {
@@ -18,7 +19,7 @@ const input=(id:string)=>get(id) as HTMLInputElement
 const hint='空格 暂停  ·  ← → 5 秒  ·  ↑ ↓ 音量  ·  A 音轨  ·  S 字幕  ·  D 弹幕  ·  F 全屏'
 
 /** All file objects and event listeners belong to one load, even across part changes. */
-export function attach(player:Tracks) {
+export function attach(player:Tracks,media:Media) {
   const audio=get('audio') as HTMLSelectElement
   const subs=get('subs') as HTMLSelectElement
   const canvas=get('comments') as HTMLCanvasElement
@@ -135,10 +136,15 @@ export function attach(player:Tracks) {
     repaint()
   }
   show(false)
+  const manual=online(media,controller.signal,xml=>{
+    cues=parseXml(xml)
+    show(true)
+  })
   listen('addXml','click',()=>input('xmlFile').click())
   listen('xmlFile','change',()=>{
     const file=input('xmlFile').files?.[0]
     input('xmlFile').value=''
+    if (file) manual()
     if (!file) return
     change(async()=>{
       if (file.size>8*1024*1024) throw Error('XML too large')
@@ -163,7 +169,7 @@ export function attach(player:Tracks) {
     if (event.detail && event.target instanceof HTMLButtonElement) screen.focus()
   },{signal:controller.signal})
   window.addEventListener('keydown',event=>{
-    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing ||
+    if (document.querySelector('dialog[open]') || event.altKey || event.ctrlKey || event.metaKey || event.isComposing ||
         event.target instanceof HTMLSelectElement || (event.target instanceof HTMLButtonElement && event.code==='Space')) return
     const code=event.code
     if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space','KeyF','KeyA','KeyS','KeyD'].includes(code)) return

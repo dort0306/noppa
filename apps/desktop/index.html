@@ -1,28 +1,34 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><title>Noppa</title>
-<style>
-*{box-sizing:border-box}body{margin:0;display:grid;grid-template-columns:260px 1fr;height:100vh;background:#101216;color:#f5f6fa;font:14px "Segoe UI","Microsoft YaHei",sans-serif}
-aside,main{display:flex;flex-direction:column;min-width:0;min-height:0;padding:22px;gap:16px}aside{background:#181b21;border-right:1px solid #292d34}
-h1{margin:0 0 12px;font-size:24px;letter-spacing:-1px}h1 b{color:#8ee2c3}small,output{color:#aab3c0}nav,header,footer{display:flex;align-items:center;gap:10px}
-button,select{border:0;border-radius:8px;padding:10px 12px;color:inherit;background:#292e37;cursor:pointer;font:inherit}button:hover,select:hover{background:#38404b}button:disabled{opacity:.42;cursor:default}
-#list{flex:1;overflow:auto}#list button{display:block;text-align:left;width:100%;margin-bottom:5px;background:transparent;overflow-wrap:anywhere}#list button:hover{background:#272c34}#list button.active,#play{background:#8ee2c3;color:#10261f}
-#screen{position:relative;background:#070809;flex:1;min-height:0;border-radius:12px;overflow:hidden;display:grid;place-items:center}#video{position:absolute;inset:0}
-strong{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}input{flex:1;min-width:40px;accent-color:#8ee2c3}select{max-width:140px}#clock{font-variant-numeric:tabular-nums}
-#comments{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5}
-[hidden]{display:none!important}#tools{flex-wrap:wrap;gap:6px}#tools select{max-width:150px}#tools button,#tools select{padding:8px;font-size:13px}
-#toggle[aria-pressed=true]{color:#8ee2c3}#volume{max-width:90px}#status{font-size:12px}
-</style>
-<aside><h1><b>▶</b> Noppa</h1><small>媒体库</small><div id="list"></div><nav><button id="prev">上一页</button><button id="next">下一页</button></nav></aside>
-<main><header><strong id="title">选择一个条目</strong><select id="cut" aria-label="版本"></select><button id="play" disabled>播放</button><button id="native" disabled>备用播放</button></header>
+<link rel="stylesheet" href="desktop.css">
+<body>
+<aside><h1><i>▶</i>Noppa</h1><small>媒体库</small><nav id="sections"></nav>
+<button id="add" class="primary">＋　添加媒体源</button></aside>
+<main id="gallery">
+<header><h2 id="heading">首页</h2><input type="search" id="search" maxlength="256" placeholder="搜索片名、文件名" aria-label="搜索媒体"><button id="layout">列表视图</button></header>
+<div id="content">
+<div id="list"></div>
+<section id="settings" hidden class="panel">
+<h3>弹幕</h3><p>填写 danmu_api 部署根地址，可包含令牌路径。仅本机回环地址支持 HTTP。</p>
+<label>弹幕服务器 API 地址<input id="address" type="password" autocomplete="off" maxlength="1200" placeholder="https://example.com/token"></label>
+<label><input type="checkbox" id="auto"> 播放时自动匹配</label>
+<p>开启后会向该服务发送片名和已有的季集信息。不会上传媒体文件或本地路径。</p>
+<nav><button class="primary" id="save">保存</button><button id="clear">清除地址</button><output id="config"></output></nav>
+</section>
+<nav id="pages"><button id="prev">上一页</button><span id="number"></span><button id="next">下一页</button></nav>
+</div><output id="notice"></output>
+</main>
+<main id="player" hidden><header><button id="back">‹　返回媒体库</button><strong id="title">选择一个条目</strong><select id="cut" aria-label="版本"></select><button id="play" disabled>播放</button><button id="native" disabled>备用播放</button></header>
 <section id="screen"><small id="empty">Noppa</small><div id="video"></div><canvas id="comments"></canvas></section>
 <nav id="tools" hidden>
 <select id="audio" aria-label="音轨" title="A 切换音轨"></select>
 <select id="subs" aria-label="字幕" title="S 切换字幕"></select>
 <button id="addSub">载入字幕</button><input hidden type="file" id="subFile" accept=".srt,.ass,.ssa,.vtt">
-<button id="addXml">载入 XML</button><input hidden type="file" id="xmlFile" accept=".xml">
+<button id="online">在线弹幕</button><button id="addXml">载入 XML</button><input hidden type="file" id="xmlFile" accept=".xml">
 <button id="toggle" aria-pressed="false" title="D">弹幕关</button>
 <label for="volume">音量</label><input id="volume" type="range" min="0" max="100" value="80">
 </nav>
 <footer><button id="pause" disabled>暂停</button><input type="range" id="seek" aria-label="定位" disabled><span id="clock">00:00</span><button id="stop" disabled>停止</button><button id="full">全屏</button></footer>
 <output id="status">默认 libmedia · 备用 WebView2 + libmpv</output></main>
+<dialog id="picker"><form method="dialog"><button style="float:right">关闭</button></form><h3>在线弹幕</h3><nav><input id="keyword" maxlength="256" placeholder="输入片名"><button id="lookup" class="primary">搜索剧集</button></nav><p id="feedback"></p><div id="results"></div></dialog>
 <script src="avplayer.js"></script><script type="module" src="renderer.js"></script></html>

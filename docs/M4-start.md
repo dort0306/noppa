@@ -66,3 +66,13 @@ npm.cmd test
 一次并行回归中，快进后立即回拖未恢复弹幕。定位操作现与轨道切换串行执行，连续按键使用待完成的目标时间。未验证实际扬声器输出、系统文件选择器、物理按键和全屏焦点、多屏 DPI、复杂 ASS 字体与特效、SSA/VTT、其他平台或备用宿主。A15 仍需补齐跳过撤销等验收。
 
 修复后连续三轮 Windows 实测通过，停止位置分别为 7000、6867、7700 毫秒，均未标为看完。类型检查通过，自动测试 75 项中 60 通过、15 跳过、0 失败。
+
+## Muqi 风格媒体库与 danmu_api
+
+参考 Muqi 的 MainWindow.xaml、Appearance.cs、DanmuService.cs 和 [danmu_api 文档](https://github.com/huangxd-/danmu_api)。在 npm.cmd run desktop 首页添加目录后自动扫描。选择卡片进入独立播放视图，返回时刷新库。缩略图仍由 CLI worker 生成，缺图时显示标题首字符。首页按未看完且有进度的条目优先，再按插入顺序近似最近添加。按是否有集号初分电影与剧集，待确认显示未锁定标题，文件页每项展示一个关联文件。这些筛选不写回身份。已排除暂为占位。任务页只读。
+
+在设置里填写部署根地址，可带令牌路径，不要追加 api/v2。使用 HTTPS 或回环 HTTP。令牌路径与地址一起通过 Electron safeStorage 加密，保存在用户配置目录的 noppa-danmu.bin，不进媒体库。地址框留空可单独调整自动匹配，清除地址也会关闭自动匹配。未导入 Muqi 旧凭据。
+
+播放时点在线弹幕，输入片名，从 search/episodes?anime= 的结果选择剧集，再按 comment/{id}?format=xml 加载。自动匹配默认关。启用后以片名和可用季集构造 match 的 fileName，只有集号时改用带 episode 的搜索并要求片名唯一匹配。未识别的原始文件名不自动发送。返回多解不自动选集。响应上限 8 MiB，每次请求超时 12 秒，不跟随重定向。在线失败保留本地 XML。
+
+运行 node --test test/gallery.test.ts test/danmu-service.test.ts 检查翻页前过滤、搜索、续播、服务地址、关闭自动匹配、歧义、手动搜索及 XML 加载。协议测试使用注入响应和回环模拟 HTTP 服务。未连接真实部署，未使用用户凭据。Windows 已用合成库检查首页和设置页，真实目录选择及系统凭据跨重启恢复待验收。

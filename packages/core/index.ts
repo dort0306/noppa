@@ -10,7 +10,7 @@ import { createPlan, report, type EventKind } from './playback.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync, statSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { scan } from './scanner.ts'
 
 /** Owns a SQLite connection. Wait for active scans before closing it. */
@@ -22,6 +22,8 @@ export class Library {
     const db = this.db = new DatabaseSync(file)
     // Allow brief write contention between independent CLI processes.
     db.exec('PRAGMA busy_timeout=5000')
+    // Raw parser evidence may still be queued when a gallery search starts.
+    db.function('gallery_filename',{deterministic:true,directOnly:true},value=>basename(String(value)))
     try { migrate(db) }
     catch (error) { db.close(); throw error }
   }
@@ -49,6 +51,26 @@ export class Library {
       JOIN bindings b ON b.asset=a.id JOIN items i ON i.id=b.item
       WHERE i.archived=0 AND (? IS NULL OR l.source=?) ORDER BY l.source,l.path,b.part
     `).all(source ?? null, source ?? null)
+  }
+
+
+  /** Filter before pagination. Insertion order approximates recency on this schema.
+   * Episode numbers are browsing hints only and never change item identity. */
+  browse(section:string, query:string, offset:number) {
+    if (!Number.isSafeInteger(offset) || offset<0) throw Error('Invalid offset')
+    return this.db.prepare(`WITH gallery AS (
+      SELECT i.id,i.title,i.episode,i.season,i.recognition,i.rowid AS added,p.position_ms,p.watched,
+        coalesce(p.position_ms>0 AND p.watched=0,0) AS continuing,
+        (SELECT gallery_filename(e.path) FROM bindings b JOIN evidence e ON e.asset=b.asset WHERE b.item=i.id LIMIT 1) AS filename,
+        (SELECT a.thumbnail FROM bindings b JOIN analysis a ON a.asset=b.asset
+          WHERE b.item=i.id AND a.thumbnail IS NOT NULL LIMIT 1) AS thumbnail
+      FROM items i LEFT JOIN playback p ON p.item=i.id WHERE i.archived=0
+        AND ($section!='review' OR NOT EXISTS(SELECT 1 FROM locks WHERE item=i.id AND field='title'))
+    ) SELECT * FROM gallery WHERE ($section!='continue' OR continuing)
+      AND ($section!='movies' OR episode IS NULL) AND ($section!='series' OR episode IS NOT NULL)
+      AND ($query='' OR instr(lower(coalesce(title,'')||' '||coalesce(filename,'')),lower($query))>0)
+      ORDER BY CASE WHEN $section='home' THEN continuing END DESC,added DESC LIMIT 49 OFFSET $offset`)
+      .all({$section:section,$query:query,$offset:offset})
   }
 
   /** Page logical identities before expanding locations, including offline sources. */

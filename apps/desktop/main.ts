@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
-import { join, resolve, extname } from 'node:path'
+import { join, resolve, extname, basename, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { stripTypeScriptTypes } from 'node:module'
 import { Library } from '../../packages/core/index.ts'
@@ -17,10 +17,14 @@ const electron = resolve(process.env.NOPPA_ELECTRON || '.temp/electron/electron.
 const smoke = process.env.NOPPA_DESKTOP_SMOKE === '1'
 if (smoke && !process.env.NOPPA_DB) throw Error('Smoke requires an isolated NOPPA_DB')
 if (!existsSync(electron)) throw Error('Set NOPPA_ELECTRON')
-const modules = new Map(['danmaku.ts','controls.ts',...(smoke ? ['verify.ts'] : [])].map(name=>
+const modules = new Map(['danmaku.ts','controls.ts','gallery.ts','online.ts',...(smoke ? ['verify.ts'] : [])].map(name=>
   [name,stripTypeScriptTypes(readFileSync(join(root,name),'utf8'))]))
 const renderer = stripTypeScriptTypes(readFileSync(join(root,'renderer.ts'),'utf8'))
-const library = new Library(process.env.NOPPA_DB || join(homedir(),'.noppa','library.sqlite'))
+const dbPath=resolve(process.env.NOPPA_DB || join(homedir(),'.noppa','library.sqlite'))
+const library = new Library(dbPath)
+const importKey=randomUUID()
+const cancel=new AbortController()
+let scanning:Promise<unknown> | undefined
 const prefix = '/' + randomUUID() + '/'
 let origin = ''
 let engine:MediaEngine | undefined
@@ -52,6 +56,21 @@ const server = createServer((req,res) => {
     res.setHeader('Cache-Control','no-store')
     const json = (value:unknown) => { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify(value)) }
     if (req.method === 'POST') {
+      // Only the native folder picker has the import capability.
+      if (key==='folder' && req.headers['x-noppa-import']===importKey) {
+        let folder=''
+        req.setEncoding('utf8')
+        req.on('data',chunk=>{folder+=chunk})
+        req.on('end',()=>{
+          if (scanning || cancel.signal.aborted) return reject(409)
+          try {
+            const source=library.add(folder)
+            scanning=library.scan(String(source.id),{signal:cancel.signal})
+              .then(report=>json({state:report.state,directories:report.directories}),()=>reject(400)).finally(()=>{ scanning=undefined })
+          } catch { reject(400) }
+        })
+        return
+      }
       if (req.headers.origin !== origin) return reject(403)
       if (key === 'play') play(args.get('item')!,args.get('timeline')!,args.get('native') === '1')
       else if (key !== engine?.key || !engine?.fact(args.get('kind')!,args.has('ms') ? Number(args.get('ms')) : undefined)) return reject(409)
@@ -59,11 +78,23 @@ const server = createServer((req,res) => {
     }
     if (!['GET','HEAD'].includes(req.method!)) return reject(405)
     if (key === 'state') return json({busy:!!controller,failed,load:engine?.describe()})
-    if (key === 'items') return json(library.items(undefined,50,Number(args.get('offset'))).map(({id,title,episode}) => ({id,title,episode})))
+    if (key==='items') return json(library.browse(args.get('section') || 'home',args.get('q') || '',Number(args.get('offset')))
+      .map(({thumbnail,filename,...item})=>({...item,filename:basename(String(filename || '')),thumbnail:thumbnail ? basename(String(thumbnail)) : null})))
+    if (key==='sources') return json(library.sources().map(s=>({name:basename(String(s.root)),state:s.state})))
+    if (key==='jobs') {
+      const counts=new Map<string,number>()
+      for (const job of library.jobs()) {
+        const name=job.kind+' · '+job.state
+        counts.set(name,(counts.get(name) || 0)+1)
+      }
+      return json(Array.from(counts,([name,state])=>({name,state})))
+    }
     if (key === 'cuts') return json(library.detail(args.get('item')!).timelines.map(({id,label}) => ({id,label})))
     if (modules.has(key)) { res.setHeader('Content-Type','text/javascript'); return res.end(modules.get(key)) }
     if (key === 'renderer.js') { res.setHeader('Content-Type','text/javascript'); return res.end(renderer) }
     let file:string | undefined
+    if (/^[a-f0-9-]{36}\.jpg$/.test(key)) file=join(dirname(dbPath),'noppa-thumbnails',key)
+    if (key==='desktop.css') file=join(root,key)
     if (key === 'index.html') file = join(root,key)
     if (/^(\d+\.)?avplayer\.js$/.test(key)) file = join(bundle,key)
     const wasm = /^([a-z0-9]+)-simd\.wasm$/.exec(key)
@@ -74,7 +105,7 @@ const server = createServer((req,res) => {
     const range = byteRange(size,req.headers.range)
     if (!range) return reject(416)
     const {start,end} = range
-    res.setHeader('Content-Type',new Map([['.js','text/javascript'],['.html','text/html; charset=utf-8'],['.wasm','application/wasm'],['.mp4','video/mp4'],['.mkv','video/x-matroska']]).get(extname(file)) || 'application/octet-stream')
+    res.setHeader('Content-Type',new Map([['.css','text/css'],['.jpg','image/jpeg'],['.js','text/javascript'],['.html','text/html; charset=utf-8'],['.wasm','application/wasm'],['.mp4','video/mp4'],['.mkv','video/x-matroska']]).get(extname(file)) || 'application/octet-stream')
     res.setHeader('Accept-Ranges','bytes')
     res.setHeader('Content-Length',end-start+1)
     if (req.headers.range) {
@@ -94,12 +125,14 @@ server.listen(0,'127.0.0.1',()=>{
   origin = 'http://127.0.0.1:' + address.port
   const url = origin + prefix + 'index.html' + (smoke ? (process.env.NOPPA_TRACK_TEST === '1' ? '?tracks' : '?smoke') : '')
   const child = spawn(electron,[join(root,'window.cjs')],{
-    env:{...process.env,NOPPA_WINDOW_URL:url},stdio:smoke ? ['ignore','inherit','ignore'] : 'ignore'
+    env:{...process.env,NOPPA_WINDOW_URL:url,NOPPA_IMPORT_KEY:importKey},stdio:smoke ? ['ignore','inherit','ignore'] : 'ignore'
   })
   child.on('error',()=>{ process.exitCode = 1 })
   child.once('close',async code=>{
     server.close()
     server.closeAllConnections()
+    cancel.abort()
+    await scanning
     controller?.stop()
     await controller?.dispose()
     library.close()
