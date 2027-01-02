@@ -199,7 +199,7 @@ const server = createServer((req,res) => {
       }
       const sources=library.scrapeOptions(id).map(({id,root,grants})=>({id,name:basename(String(root)),grants}))
       return json({files:[...files.values()],cuts:timelines.map(({id,label})=>({id,label})),
-        revision:item.revision,sources,tmdb:library.hasTmdbToken(),profile:library.presentation(id),...library.reviewState(id)})
+        members:library.franchiseMembers(id),revision:item.revision,sources,tmdb:library.hasTmdbToken(),profile:library.presentation(id),...library.reviewState(id)})
     }
     if (modules.has(key)) { res.setHeader('Content-Type','text/javascript'); return res.end(modules.get(key)) }
     if (key === 'renderer.js') { res.setHeader('Content-Type','text/javascript'); return res.end(renderer) }

@@ -189,3 +189,17 @@ test('retry-after resumes the queue and cancellation prevents a deferred request
     assert.equal(calls,3)
   } finally {await queue.shutdown()}
 })
+
+test('a unique provider alias groups offline siblings, conflicting IDs stay separate',async t=>{
+  const {lib,file}=await fixture(t,['Example S01E01','Example S01E02','Example S01E03'])
+  const [a,b,c]=lib.items()
+  const db=new DatabaseSync(file)
+  try {
+    const insert=db.prepare("INSERT INTO presentations VALUES(?,?,'tmdb',?,'zh-CN','Example',NULL,'',NULL,NULL,NULL,NULL)")
+    insert.run('one',a.id,'tv:1')
+    assert.equal(lib.browse('series','',0)[0].episodeCount,3)
+    insert.run('two',b.id,'tv:2')
+    assert.equal(lib.browse('series','',0).length,3)
+    assert.equal(lib.episodes(String(c.id)).length,1)
+  } finally {db.close()}
+})

@@ -18,7 +18,7 @@ const get=(id:string)=>document.getElementById(id)!
 const button=(id:string)=>get(id) as HTMLButtonElement
 const search=get('search') as HTMLInputElement
 const list=get('list')
-type Row=Media & {id:string,issue:string|null,episodeCount:number,work:string|null,filename:string,continuing:number,position_ms:number,watched:number,thumbnail:string,score:number|null,poster:string|null}
+type Row=Media & {id:string,revision:number,franchise:string|null,workTitle:string|null,issue:string|null,episodeCount:number,work:string|null,filename:string,continuing:number,position_ms:number,watched:number,thumbnail:string,score:number|null,poster:string|null}
 function element(tag:string,text:string,parent:HTMLElement,cls='') {
   const el=document.createElement(tag)
   el.textContent=text
@@ -77,7 +77,7 @@ export function gallery(smoke:boolean,select:(row:Row,label:string)=>Promise<voi
         if (section==='home') element('h3',group,list)
         grid=element('div','',list,'grid')
       }
-      const title=(section==='files' && row.filename) || row.title || row.filename || '未命名'
+      const title=(section==='files' && row.filename) || row.franchise || (section==='series' && row.workTitle) || row.title || row.filename || '未命名'
       const label=row.episode==null ? '电影 / 未分集' : (row.season==null?'':'S'+row.season+' · ')+'第 '+row.episode+' 集'
       const entry=element('button','',grid,'tile')
       const art=element('span',Array.from(title)[0],entry,'art')

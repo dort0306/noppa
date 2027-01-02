@@ -15,6 +15,24 @@ import { scan } from './scanner.ts'
 import { presentation, scrape, scrapeOptions } from './artwork.ts'
 import { automatic, batch, reviewState, rules, setLocalOnly, type BatchProgress } from './batch.ts'
 
+// Derived only for navigation. Prefer explicit works, then provider IDs across
+// season folders. Offline names never cross source boundaries or override locks.
+const seriesIndex=`series_keys AS MATERIALIZED (
+  SELECT i.id,i.work,
+    (SELECT json_array(p.provider,p.external) FROM presentations p
+      WHERE p.owner=i.id ORDER BY p.provider='tmdb' DESC LIMIT 1) remote,
+    (SELECT json_array(l.source,lower(trim(i.title))) FROM bindings b JOIN locations l ON l.asset=b.asset
+      WHERE b.item=i.id AND l.state='available' AND trim(i.title)<>'' AND i.episode IS NOT NULL
+        AND i.work IS NULL AND NOT EXISTS(SELECT 1 FROM locks WHERE item=i.id)
+      ORDER BY l.source LIMIT 1) local
+  FROM items i WHERE i.archived=0),
+  aliases AS (
+    SELECT local,min(remote) remote FROM series_keys WHERE local IS NOT NULL AND remote IS NOT NULL
+      GROUP BY local HAVING count(DISTINCT remote)=1),
+  series_index AS MATERIALIZED (
+    SELECT k.id,coalesce(k.work,k.remote,a.remote,k.local,k.id) cluster
+      FROM series_keys k LEFT JOIN aliases a ON a.local=k.local)`
+
 /** Owns a SQLite connection. Wait for active scans before closing it. */
 export class Library {
   private db: DatabaseSync
@@ -60,10 +78,13 @@ export class Library {
    * Episode numbers are browsing hints only and never change item identity. */
   browse(section:string, query:string, offset:number) {
     if (!Number.isSafeInteger(offset) || offset<0) throw Error('Invalid offset')
-    return this.db.prepare(`WITH gallery AS (
-      SELECT i.id,i.title,i.episode,i.season,i.recognition,i.work,i.rowid AS added,p.position_ms,p.watched,
+    // Other pages do not need to materialize a library-wide series index.
+    const index=section==='series'?seriesIndex:'series_index(id,cluster) AS (SELECT NULL,NULL WHERE 0)'
+    return this.db.prepare(`WITH ${index}, gallery AS (
+      SELECT i.id,i.title,i.revision,i.episode,i.season,i.recognition,i.work,i.rowid AS added,p.position_ms,p.watched,
         coalesce(p.position_ms>0 AND p.watched=0,0) AS continuing,
-        CASE WHEN $section='series' THEN (SELECT cluster FROM series_clusters WHERE id=i.id) ELSE i.id END AS cluster,
+        CASE WHEN $section='series' THEN coalesce(f.id,si.cluster) ELSE i.id END AS cluster,
+        f.title AS franchise,w.title AS workTitle,m.ordinal AS memberOrder,
         (SELECT r.reason FROM match_reviews r WHERE r.item=i.id AND r.revision=i.revision
           AND NOT EXISTS(SELECT 1 FROM presentations m WHERE m.owner=coalesce(i.work,i.id) AND m.provider=r.provider)
           ORDER BY r.rowid DESC LIMIT 1) AS issue,
@@ -72,24 +93,36 @@ export class Library {
         (SELECT gallery_filename(e.path) FROM bindings b JOIN evidence e ON e.asset=b.asset WHERE b.item=i.id LIMIT 1) AS filename,
         (SELECT a.thumbnail FROM bindings b JOIN analysis a ON a.asset=b.asset
           WHERE b.item=i.id AND a.thumbnail IS NOT NULL LIMIT 1) AS thumbnail
-      FROM items i LEFT JOIN playback p ON p.item=i.id WHERE i.archived=0
+      FROM items i LEFT JOIN playback p ON p.item=i.id LEFT JOIN works w ON w.id=i.work
+      LEFT JOIN series_index si ON $section='series' AND si.id=i.id
+      LEFT JOIN members m ON $section='series' AND m.work=i.work LEFT JOIN franchises f ON f.id=m.franchise
+      WHERE i.archived=0
         AND ($section!='review' OR (NOT EXISTS(SELECT 1 FROM locks WHERE item=i.id)
           AND NOT EXISTS(SELECT 1 FROM local_only WHERE item=i.id) AND
           (issue IS NOT NULL OR NOT EXISTS(SELECT 1 FROM presentations WHERE owner=coalesce(i.work,i.id)))))
     ), ranked AS (SELECT *,count(*) OVER(PARTITION BY cluster) AS episodeCount,
-      row_number() OVER(PARTITION BY cluster ORDER BY continuing DESC,season,episode,id) AS ordinal
+      max(instr(lower(coalesce(franchise,'')||' '||coalesce(workTitle,'')||' '||coalesce(title,'')||' '||coalesce(filename,'')),lower($query))) OVER(PARTITION BY cluster) AS found,
+      row_number() OVER(PARTITION BY cluster ORDER BY continuing DESC,memberOrder,season,episode,id) AS ordinal
       FROM gallery WHERE ($section!='continue' OR continuing)
       AND ($section!='movies' OR episode IS NULL) AND ($section!='series' OR episode IS NOT NULL)
-      AND ($query='' OR instr(lower(coalesce(title,'')||' '||coalesce(filename,'')),lower($query))>0))
-      SELECT * FROM ranked WHERE ordinal=1
+      ) SELECT * FROM ranked WHERE ordinal=1 AND found>0
       ORDER BY CASE WHEN $section='home' THEN continuing END DESC,added DESC LIMIT 49 OFFSET $offset`)
       .all({$section:section,$query:query,$offset:offset})
   }
 
-  /** Explicit work membership wins. Unassigned, numbered items with an exact
-   * title and common source are navigation suggestions only, never bindings. */
+  /** Franchise navigation never changes the active work's episode list. */
+  franchiseMembers(id:string) {
+    return this.db.prepare(`SELECT f.id,f.title,w.id work,w.title name,
+      (SELECT i.id FROM items i WHERE i.work=w.id AND i.archived=0
+        ORDER BY i.episode IS NULL,i.season,i.episode,i.id LIMIT 1) target
+      FROM items a JOIN members own ON own.work=a.work JOIN franchises f ON f.id=own.franchise
+      JOIN members m ON m.franchise=f.id JOIN works w ON w.id=m.work
+      WHERE a.id=? AND target IS NOT NULL ORDER BY f.title,f.id,m.ordinal`).all(id)
+  }
+
+  /** Match the gallery cluster without creating bindings or transferring history. */
   episodes(id:string) {
-    return this.db.prepare(`SELECT i.id,i.work,w.title AS workTitle,i.title,i.episode,i.season,i.recognition,
+    return this.db.prepare(`WITH ${seriesIndex} SELECT i.id,i.work,w.title AS workTitle,i.title,i.episode,i.season,i.recognition,
       p.position_ms,p.watched,
       (SELECT a.thumbnail FROM bindings b JOIN analysis a ON a.asset=b.asset
         WHERE b.item=i.id AND a.thumbnail IS NOT NULL ORDER BY b.part LIMIT 1) AS thumbnail
@@ -98,12 +131,7 @@ export class Library {
       WHERE anchor.id=? AND anchor.archived=0 AND i.archived=0 AND (
         i.id=anchor.id OR i.work=anchor.work OR
         (anchor.work IS NULL AND i.work IS NULL AND i.episode IS NOT NULL AND anchor.episode IS NOT NULL
-          AND ((SELECT cluster FROM series_clusters WHERE id=i.id)=(SELECT cluster FROM series_clusters WHERE id=anchor.id)
-            OR NOT EXISTS(SELECT 1 FROM presentations WHERE owner IN (i.id,anchor.id)))
-          AND i.title=anchor.title AND trim(i.title)<>'' AND EXISTS (
-            SELECT 1 FROM bindings b JOIN locations l ON l.asset=b.asset
-            JOIN locations other ON other.source=l.source JOIN bindings sibling ON sibling.asset=other.asset
-            WHERE b.item=anchor.id AND sibling.item=i.id)))
+          AND (SELECT cluster FROM series_index WHERE id=i.id)=(SELECT cluster FROM series_index WHERE id=anchor.id)))
       ORDER BY i.season IS NULL,i.season,i.episode IS NULL,i.episode,i.title,i.id`).all(id)
   }
 

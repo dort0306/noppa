@@ -4,7 +4,7 @@ import {metadata,type Metadata} from './scrape.ts'
 type Art={id:string,work:string|null,thumbnail:string|null,poster?:string|null}
 type Episode=Media & Art & {workTitle:string|null,position_ms:number|null,watched:number}
 type FileInfo={name:string,available:boolean,picture:string,audio:number,subs:number}
-type Details=Metadata & {files:FileInfo[],cuts:{id:string,label:string}[]}
+type Details=Metadata & {members:{id:string,title:string,work:string,name:string,target:string}[],files:FileInfo[],cuts:{id:string,label:string}[]}
 type Selected=(episode:Episode,label:string)=>void
 const get=(id:string)=>document.getElementById(id)!
 const button=(id:string)=>get(id) as HTMLButtonElement
@@ -58,6 +58,7 @@ export async function showDetail(id:string,selected:Selected) {
   current=undefined
   for (const key of ['play','native','chooseCover','scrape']) button(key).disabled=true
   cut.hidden=true
+  get('franchises').replaceChildren()
   get('episodes').replaceChildren()
   get('seasons').replaceChildren()
   const [rows,details]=await Promise.all([request<Episode[]>('episodes',id),request<Details>('details',id)])
@@ -99,8 +100,25 @@ export async function showDetail(id:string,selected:Selected) {
   cut.hidden=details.cuts.length<2
   button('play').textContent=row.watched?'▶　重新播放':row.position_ms?'▶　继续播放':'▶　播放'
   button('chooseCover').disabled=false
+  // Switching works reloads the complete detail instead of sharing episode or playback state.
+  let group='',bar=get('franchises')
+  for (const member of details.members) {
+    if (group!==member.id) {
+      group=member.id
+      bar=document.createElement('nav')
+      get('franchises').append(bar)
+      const name=document.createElement('strong')
+      name.textContent=member.title
+      bar.append(name)
+    }
+    const tab=document.createElement('button')
+    tab.textContent=member.name
+    tab.setAttribute('aria-pressed',String(member.work===row.work))
+    tab.onclick=()=>choose(member.target)
+    bar.append(tab)
+  }
   get('series').hidden=rows.length<2 && row.episode==null
-  get('groupLabel').textContent=row.work?'分集':rows.length>1?'同源同名候选':'分集'
+  get('groupLabel').textContent=row.work?'分集':rows.length>1?'关联分集候选':'分集'
   if (!get('series').hidden) {
     for (const season of new Set(rows.map(r=>r.season))) {
       const tab=document.createElement('button')
