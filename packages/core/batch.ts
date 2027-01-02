@@ -2,7 +2,7 @@ import { networkFetch } from './network.cjs'
 import type {DatabaseSync} from 'node:sqlite'
 import {localInput} from './enhance.ts'
 import {scrape} from './artwork.ts'
-import {search,tmdbToken,type Provider} from './metadata.ts'
+import {checkedTitle,search,tmdbToken,type Provider} from './metadata.ts'
 import {worker} from './jobs.ts'
 import {atomic} from './schema.ts'
 
@@ -89,7 +89,8 @@ export async function batch(db:DatabaseSync,source:string,provider:Provider,sign
       if (!current()) {state.skipped++;continue}
       const input=localInput(db,item,source)
       if (!input || !input.title) {hold('缺少可靠片名');continue}
-      const fields=JSON.parse(String(input.parsed)).fields as {kind:string}[]
+      const parsed=JSON.parse(String(input.parsed))
+      const fields=parsed.fields as {kind:string,value:string}[]
       if (fields.some(f=>f.kind==='through') || input.episode!==row.episode || input.season!==row.season ||
           Number(db.prepare('SELECT count(*) n FROM bindings WHERE item=?').get(item)?.n)!==1) {
         hold('季集或文件范围需核对');continue
@@ -103,7 +104,29 @@ export async function batch(db:DatabaseSync,source:string,provider:Provider,sign
         continue
       }
       // A sibling can be locked while artwork is in flight. Recheck inside publication.
-      await scrape(db,item,String(exact[0].id),revision,'',fetchDetail,signal,current)
+      class Conflict extends Error {}
+      const live=()=>current() && localInput(db,item,source)?.id===input.id
+      try {
+        await scrape(db,item,String(exact[0].id),revision,'',fetchDetail,signal,live,subject=>{
+          // Recheck the live detail even when the search came from an older cache.
+          const year=fields.find(f=>f.kind==='year')?.value
+          const date=subject.date || subject.first_air_date || subject.release_date
+          if (year && !date?.startsWith(year)) throw new Conflict('详情年份不符或缺失')
+          if (provider==='tmdb' && row.season!=null && row.episode!=null) {
+            const season=subject.seasons?.find(s=>s.season_number===row.season)
+            if ((subject.number_of_seasons!=null && Number(row.season)>subject.number_of_seasons) ||
+                (season && season.episode_count>0 && Number(row.episode)>season.episode_count))
+              throw new Conflict('季集超出 TMDB 收录范围')
+          }
+          const title=checkedTitle(subject,String(input.title),parsed)
+          if (!title) throw new Conflict('详情片名与本地证据不符')
+          if (title!==input.title) return {title,local:String(input.id)}
+        })
+      } catch (error) {
+        if (!(error instanceof Conflict)) throw error
+        if (live()) hold(error.message,ids)
+        continue
+      }
       state.matched++
     } catch {
       if (!signal.aborted && grant()!==token) throw Error('Grant changed')

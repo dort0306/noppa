@@ -1,3 +1,4 @@
+import {extname} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import { networkFetch } from './network.cjs'
 import type { DatabaseSync } from 'node:sqlite'
@@ -77,7 +78,37 @@ export function localized(db:DatabaseSync,item:string,language:string) {
   return row
 }
 
-type Hit = {id:number,name?:string,name_cn?:string,title?:string,original_name?:string,original_title?:string,date?:string,release_date?:string,first_air_date?:string}
+export type Hit = {id:number,name?:string,name_cn?:string,title?:string,original_name?:string,original_title?:string,date?:string,release_date?:string,first_air_date?:string}
+
+type ParsedTitle={raw:string,fields:{kind:string,value:string,start:number,end:number}[]}
+
+/** Compare only provider aliases with local evidence. Never send the raw stem or
+ * remove digits, season markers or arbitrary punctuation to force a match. */
+export function checkedTitle(hit:Hit,title:string,parsed:ParsedTitle):string|undefined {
+  const names=[hit.name,hit.name_cn,hit.title,hit.original_name,hit.original_title]
+    .filter((n):n is string=>typeof n==='string' && !!n.trim() && n.length<=160 && !/[\\/\x00-\x1f]/u.test(n))
+  if (names.includes(title)) return title
+  const key=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[\s._・·]+/gu,' ').trim()
+  const normalized=key(title)
+  if (!normalized) return
+  const equivalent=names.find(n=>key(n)===normalized)
+  if (equivalent) return equivalent
+
+  // Expand only to the nearest classified fields around this span. The whole
+  // remaining segment must match a provider alias, never just a substring.
+  const span=parsed.fields.find(f=>f.kind==='title' && f.value===title)
+  if (!span || parsed.raw.slice(span.start,span.end)!==title) return
+  let start=0,end=parsed.raw.length-extname(parsed.raw).length
+  for (const field of parsed.fields) {
+    if (field===span) continue
+    if (field.end<=span.start) start=Math.max(start,field.end)
+    else if (field.start>=span.end) end=Math.min(end,field.start)
+    else return
+  }
+  const segment=parsed.raw.slice(start,end).replace(/^[\s._[\]()-]+|[\s._[\]()-]+$/gu,'')
+  if (segment.length>160 || segment.length<=title.length) return
+  return names.find(n=>key(n)===key(segment))
+}
 
 /** Search with validated filename evidence or an explicitly submitted title.
  * Scanning and browsing never trigger a provider request. */
@@ -109,7 +140,8 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
   checkCurrent()
   if (decision && ['running','stale','cancelled','conflict','invalid'].includes(decision.status))
     throw Error('Title review required')
-  const fields: {kind:string,value:string}[] = manual===undefined ? JSON.parse(String(input.parsed)).fields : []
+  const parsed:ParsedTitle=manual===undefined?JSON.parse(String(input.parsed)):{raw:'',fields:[]}
+  const fields=parsed.fields
   const title = manual?.trim() ?? decision?.title ?? String(input.title)
   const year = fields.find(f=>f.kind==='year')?.value
   if (!title || title.length>160 || /[\\/\0]/.test(title) || (manual===undefined && (title.includes(':') ||
@@ -185,7 +217,7 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
       if (date && /^\d{4}/.test(date)) reasons.push('released '+date.slice(0,4))
       if (year && date && !date.startsWith(year)) reasons.push('year conflict')
       if (year && !date) reasons.push('year unknown')
-      if (![hit.name,hit.name_cn,hit.title,hit.original_name,hit.original_title].includes(title)) reasons.push('title differs')
+      if (!checkedTitle(hit,title,parsed)) reasons.push('title differs')
       if (input.season!=null || input.episode!=null) reasons.push('numbering unverified')
       const existing=cached && db.prepare(`SELECT id FROM candidates WHERE item=? AND evidence=? AND
         provider=? AND external=? AND language=? AND title=? AND reason=? ORDER BY rowid DESC`)

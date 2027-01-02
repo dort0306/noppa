@@ -117,9 +117,15 @@ export function refresh(db:DatabaseSync,item:string) {
     WHERE c.item=? AND c.provider='local' AND i.recognition!='manual'
       AND (SELECT count(*) FROM bindings WHERE item=i.id)=1
     ORDER BY c.rowid DESC LIMIT 1`).get(item)
+  // An online projection expires when its local parse or provider object changes.
+  const verified=local && db.prepare(`SELECT c.title FROM candidates c JOIN items i ON i.id=c.item
+    JOIN presentations p ON p.owner=coalesce(i.work,i.id) AND p.external=c.external
+      AND p.provider=json_extract(c.reason,'$[1]')
+    WHERE c.item=? AND c.provider='verified' AND json_extract(c.reason,'$[0]')=?
+    ORDER BY c.rowid DESC LIMIT 1`).get(item,local.id)
   const original = JSON.parse(String(db.prepare('SELECT original FROM items WHERE id=?').get(item)!.original))
   db.prepare('UPDATE items SET title=?,season=?,episode=? WHERE id=?').run(
-    locks.title ?? confirmed?.title ?? local?.title ?? original.title,
+    locks.title ?? confirmed?.title ?? verified?.title ?? local?.title ?? original.title,
     locks.season ?? confirmed?.season ?? local?.season ?? null,
     locks.episode ?? confirmed?.episode ?? local?.episode ?? original.episode,item)
 }

@@ -223,3 +223,46 @@ test('a unique provider alias groups offline siblings, conflicting IDs stay sepa
     assert.equal(lib.episodes(String(c.id)).length,1)
   } finally {db.close()}
 })
+
+test('automatic matching restores clipped names from provider aliases without exporting raw evidence',async t=>{
+  const {lib,source}=await fixture(t,['breaking.bad S01E01'])
+  lib.authorize(source,'tmdb',true)
+  const hit={id:1,name:'绝命毒师',original_name:'Breaking Bad',first_air_date:'2008-01-20'}
+  const sent:string[]=[]
+  const result=await lib.batch(source,'tmdb',new AbortController().signal,()=>{},async url=>{
+    const query=new URL(String(url)).searchParams.get('query')
+    if (!query) return Response.json({...hit,seasons:[{season_number:1,episode_count:7}]})
+    sent.push(query)
+    return Response.json({results:[hit,{id:2,name:'Breaking Point'}]})
+  })
+  assert.equal(result.matched,1)
+  assert.deepEqual(sent,['breaking'])
+  const item=String(lib.items()[0].id)
+  assert.equal(lib.detail(item).item.title,'Breaking Bad')
+  assert.equal(lib.review(item).find(c=>c.provider==='local')?.title,'breaking')
+  assert.equal(lib.detail(item).item.episode,1)
+  assert.equal(lib.history(item),null)
+  lib.edit(item,0,'title','Manual')
+  await lib.scan(source)
+  assert.equal(lib.detail(item).item.title,'Manual')
+  lib.unlock(item,1,'title')
+  assert.equal(lib.detail(item).item.title,'Breaking Bad')
+})
+
+test('conflicting detail or out-of-range episode blocks automatic publication',async t=>{
+  const {lib,source}=await fixture(t,['Sample S01E09','Other S01E01'])
+  lib.authorize(source,'tmdb',true)
+  const state=await lib.batch(source,'tmdb',new AbortController().signal,()=>{},async url=>{
+    const target=new URL(String(url))
+    const name=target.searchParams.get('query')
+    if (name) return Response.json({results:[{id:name==='Sample'?1:2,name},{id:3,name:'Unrelated'}]})
+    return Response.json(target.pathname.endsWith('/1')?
+      {id:1,name:'Sample',seasons:[{season_number:1,episode_count:8}]}:{id:2,name:'Another'})
+  })
+  assert.equal(state.review,2)
+  assert.equal(state.failed,0)
+  const rows=lib.browse('review','',0)
+  assert.ok(rows.some(r=>r.issue==='季集超出 TMDB 收录范围'))
+  assert.ok(rows.some(r=>r.issue==='详情片名与本地证据不符'))
+  for (const row of rows) assert.equal(lib.presentation(String(row.id)).rows.length,0)
+})

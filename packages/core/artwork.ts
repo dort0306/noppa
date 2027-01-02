@@ -2,12 +2,13 @@ import { networkFetch } from './network.cjs'
 import {randomUUID} from 'node:crypto'
 import type {DatabaseSync} from 'node:sqlite'
 import {atomic} from './schema.ts'
-import {retryRead,tmdbToken} from './metadata.ts'
+import {refresh} from './recognition.ts'
+import {retryRead,tmdbToken,type Hit} from './metadata.ts'
 
 type ImageData={url:string,id:string,mime:string,bytes?:Buffer}
-type Subject={
-  id:number,name_cn?:string,name?:string,title?:string,summary?:string,overview?:string,
-  date?:string,release_date?:string,first_air_date?:string,rating?:{score:number,total:number},
+type Subject=Hit & {
+  seasons?:{season_number:number,episode_count:number}[],number_of_seasons?:number,
+  summary?:string,overview?:string,rating?:{score:number,total:number},
   vote_average?:number,vote_count?:number,images?:{large:string},poster_path?:string,backdrop_path?:string
 }
 const agent={'User-Agent':'dort0306/noppa/1.0 (https://github.com/dort0306/noppa)'}
@@ -45,10 +46,11 @@ export function scrapeOptions(db:DatabaseSync,item:string) {
   return sources.map(s=>({id:s.id,root:s.root,grants:db.prepare('SELECT provider FROM grants WHERE source=?').all(s.id).map(g=>g.provider)}))
 }
 
-/** Apply only the selected candidate. Never change titles, identity locks or playback anchors.
+/** Only an automatic pass can publish a verified display suggestion. A manual
+ * metadata selection never changes the parser result, locks or playback anchors.
  * Revalidate the original source, user selection and grant after every network wait. */
 export async function scrape(db:DatabaseSync,item:string,candidate:string,revision:number,previous:string,
-  request=networkFetch,signal?:AbortSignal,eligible?:()=>boolean) {
+  request=networkFetch,signal?:AbortSignal,eligible?:()=>boolean,verify?:(subject:Subject)=>{title:string,local:string}|undefined) {
   const resolve=()=>db.prepare(`SELECT c.provider,c.external,c.language,c.title,e.source,coalesce(i.work,i.id) owner,
       g.token,(SELECT id FROM presentations WHERE owner=coalesce(i.work,i.id) AND provider=c.provider) prior
     FROM candidates c JOIN items i ON c.item=i.id JOIN evidence e ON c.evidence=e.id
@@ -91,6 +93,7 @@ export async function scrape(db:DatabaseSync,item:string,candidate:string,revisi
     'https://api.themoviedb.org/3/'+String(external).replace(':','/')+'?language='+encodeURIComponent(String(language))
   const subject:Subject=JSON.parse((await get(url,true)).toString())
   if (String(subject.id)!==match[1]) throw Error('Wrong provider object')
+  const correction=verify?.(subject)
   const cover=subject.images?.large
   const poster=bgm ? (typeof cover==='string' && /^https:\/\/lain\.bgm\.tv\/pic\/cover\/[a-zA-Z0-9_/-]+\.(jpg|png)$/.test(cover)?cover:undefined)
     : imagePath(subject.poster_path,'w500')
@@ -129,6 +132,14 @@ export async function scrape(db:DatabaseSync,item:string,candidate:string,revisi
       clean(subject.date || subject.first_air_date || subject.release_date,10),score,
       typeof votes==='number' && Number.isSafeInteger(votes) && votes>=0?votes:null,
       save(front) || old?.poster || null,save(wide) || old?.backdrop || null)
+    if (correction) {
+      // Keep provenance separate from the original parse. Publication and display
+      // refresh share the same transaction and the final grant/revision check.
+      db.prepare(`INSERT INTO candidates SELECT ?,item,evidence,'verified',external,language,?,
+        NULL,NULL,?,revision FROM candidates WHERE id=?`).run(randomUUID(),correction.title,
+          JSON.stringify([correction.local,provider]),candidate)
+      refresh(db,item)
+    }
     return {failed}
   })
 }
