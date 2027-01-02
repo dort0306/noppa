@@ -159,3 +159,33 @@ test('numeric title prefixes survive inference and rescan repairs old projection
     assert.equal(lib.review(item).length,count)
   } finally {db.close()}
 })
+
+test('retry-after resumes the queue and cancellation prevents a deferred request',async t=>{
+  const {scheduler}=await import('../apps/desktop/scheduler.ts')
+  const {lib,source}=await fixture(t,['Example S01E01'])
+  lib.authorize(source,'tmdb',true)
+  const run=lib.batch.bind(lib)
+  let calls=0
+  lib.batch=(s,p,signal,progress)=>run(s,p,signal,progress,async()=>{
+    if (++calls===2) return Response.json({results:[]})
+    return new Response(null,{status:429,headers:{'retry-after':'1'}})
+  })
+  const queue=scheduler(lib)
+  const state=()=>queue.sources()[0].providers.find(p=>p.provider==='tmdb')?.state
+  async function until(expected:string) {
+    for (let i=0;i<150 && state()!==expected;i++) await new Promise(resolve=>setTimeout(resolve,20))
+    assert.equal(state(),expected)
+  }
+  try {
+    queue.start(source,'tmdb')
+    await until('waiting')
+    await until('complete')
+    assert.equal(calls,2)
+    queue.start(source,'tmdb')
+    await until('waiting')
+    queue.stop(source,'tmdb')
+    await new Promise(resolve=>setTimeout(resolve,1050))
+    assert.equal(state(),'cancelled')
+    assert.equal(calls,3)
+  } finally {await queue.shutdown()}
+})

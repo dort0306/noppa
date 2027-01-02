@@ -11,12 +11,12 @@ export function scheduler(library:Library) {
   let tail=Promise.resolve()
   function stop(source:string,provider:Provider) {
     const task=tasks.get(source+provider)
-    if (task && ['queued','running'].includes(task.state)) {
+    if (task && ['queued','running','waiting'].includes(task.state)) {
       task.controller.abort()
       task.state='cancelled'
     }
   }
-  function start(source:string,provider:Provider) {
+  function start(source:string,provider:Provider,attempt=0) {
     if (!library.scrapeRules().some(r=>r.source===source && r.provider===provider)) throw Error('Unavailable')
     stop(source,provider)
     const task:Task={source,provider,state:'queued',controller:new AbortController()}
@@ -28,7 +28,21 @@ export function scheduler(library:Library) {
         await library.batch(source,provider,task.controller.signal,state=>{task.progress=state})
         if (!task.controller.signal.aborted) task.state='complete'
       } catch {
-        if (!task.controller.signal.aborted) task.state='failed'
+        if (task.controller.signal.aborted) return
+        const rule=library.scrapeRules().find(r=>r.source===source && r.provider===provider)
+        const delay=Number(rule?.until_ms)-Date.now()
+        // Release the serial runner during Retry-After. Never retry a 401 sentinel,
+        // a revoked grant, or a timer too large for Node to represent safely.
+        if (attempt<2 && delay>0 && delay<=2147483647) {
+          task.state='waiting'
+          const timer=setTimeout(()=>{
+            if (task.controller.signal.aborted) return
+            if (library.scrapeRules().some(r=>r.source===source && r.provider===provider))
+              start(source,provider,attempt+1)
+            else task.state='cancelled'
+          },delay)
+          task.controller.signal.addEventListener('abort',()=>clearTimeout(timer),{once:true})
+        } else task.state='failed'
       }
     })
   }

@@ -2,7 +2,7 @@ import { networkFetch } from './network.cjs'
 import {randomUUID} from 'node:crypto'
 import type {DatabaseSync} from 'node:sqlite'
 import {atomic} from './schema.ts'
-import {tmdbToken} from './metadata.ts'
+import {retryRead,tmdbToken} from './metadata.ts'
 
 type ImageData={url:string,id:string,mime:string,bytes?:Buffer}
 type Subject={
@@ -74,8 +74,10 @@ export async function scrape(db:DatabaseSync,item:string,candidate:string,revisi
       if (!credential) throw Error('Missing TMDB credential')
       headers.Authorization='Bearer '+credential
     }
-    const timeout=AbortSignal.timeout(15000)
-    const response=await request(url,{headers,redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout})
+    const response=await retryRead(check,()=>{
+      const timeout=AbortSignal.timeout(15000)
+      return request(url,{headers,redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout})
+    },signal)
     check()
     if (api && [401,429].includes(response.status)) {
       const retry=response.headers.get('retry-after') || '60'

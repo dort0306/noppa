@@ -1,9 +1,27 @@
+import {setTimeout as wait} from 'node:timers/promises'
 import { networkFetch } from './network.cjs'
 import type { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { atomic } from './schema.ts'
 import { enhance, localInput } from './enhance.ts'
 import type { Reviewer } from './inference.ts'
+
+/** Retry read-only operations only. Each attempt rechecks ownership and gets
+ * its own timeout. Authentication and rate limits belong to the grant. */
+export async function retryRead(check:()=>void,send:()=>Promise<Response>,signal?:AbortSignal,attempts=3) {
+  for (let attempt=1;;attempt++) {
+    signal?.throwIfAborted()
+    check()
+    try {
+      const response=await send()
+      if (attempt>=attempts || ![408,500,502,503,504].includes(response.status)) return response
+      await response.body?.cancel()
+    } catch {
+      if (attempt>=attempts) throw Error('Metadata unavailable')
+    }
+    await wait(250*2**(attempt-1),undefined,{signal})
+  }
+}
 
 export type Provider = 'bangumi'|'tmdb'
 // Desktop credentials live only in memory. The CLI retains its environment fallback.
@@ -111,30 +129,22 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
     // The Windows proxy can deliver a successful Bangumi search after the old
     // 15-second deadline. Give that POST longer but cap the number of attempts.
     const slowSearch=process.platform==='win32' && bgm && !!body
-    const attempts=slowSearch?2:3
-    for (let attempt=0;attempt<attempts;attempt++) {
+    const response=await retryRead(()=>{
       checkCurrent()
       if (grant()?.token!==auth!.token) throw Error('Grant expired')
-      let response
-      try {
-        const timeout=AbortSignal.timeout(slowSearch?30000:15000)
-        response = await request(url,{method:body?'POST':'GET',body,headers,redirect:'error',
-          signal:signal?AbortSignal.any([signal,timeout]):timeout})
-      } catch {
-        if (attempt+1===attempts || signal?.aborted) throw Error('Metadata unavailable')
-        await new Promise(resolve=>setTimeout(resolve,250*2**attempt))
-        continue
-      }
-      if ([401,429].includes(response.status)) {
-        const retry = response.headers.get('retry-after') || '60'
-        const until = /^\d+$/.test(retry) ? Date.now()+Number(retry)*1000 : Date.parse(retry)
-        db.prepare('UPDATE grants SET until_ms=? WHERE token=?').run(
-          response.status===401?Number.MAX_SAFE_INTEGER:until || Date.now()+60000,auth!.token)
-      }
-      if (!response.ok) throw Error('Provider status '+response.status)
-      return await response.json() as Hit & {data:Hit[],results:Hit[]}
+    },()=>{
+      const timeout=AbortSignal.timeout(slowSearch?30000:15000)
+      return request(url,{method:body?'POST':'GET',body,headers,redirect:'error',
+        signal:signal?AbortSignal.any([signal,timeout]):timeout})
+    },signal,slowSearch?2:3)
+    if ([401,429].includes(response.status)) {
+      const retry = response.headers.get('retry-after') || '60'
+      const until = /^\d+$/.test(retry) ? Date.now()+Number(retry)*1000 : Date.parse(retry)
+      db.prepare('UPDATE grants SET until_ms=? WHERE token=?').run(
+        response.status===401?Number.MAX_SAFE_INTEGER:until || Date.now()+60000,auth!.token)
     }
-    throw Error('Metadata unavailable')
+    if (!response.ok) throw Error('Provider status '+response.status)
+    return await response.json() as Hit & {data:Hit[],results:Hit[]}
   }
   const query = new URLSearchParams({query:title,language})
   const result = cached ? undefined : bgm ? await call('https://api.bgm.tv/v0/search/subjects?limit=5',

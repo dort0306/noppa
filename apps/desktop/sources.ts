@@ -4,7 +4,7 @@ type ProviderState={
 }
 type Source={id:string,name:string,state:string,providers:ProviderState[]}
 const states:Record<string,string>={online:'在线',offline:'离线',new:'未扫描',failed:'失败，请检查授权、令牌和网络',
-  queued:'排队中',running:'匹配中',complete:'完成',cancelled:'已取消',partial:'部分目录不可访问'}
+  waiting:'限流中，到期自动重试',queued:'排队中',running:'匹配中',complete:'完成',cancelled:'已取消',partial:'部分目录不可访问'}
 
 /** Poll only while a visible task is active. Never infer opt-in from a saved token. */
 export async function sourceCards(list:HTMLElement,valid:()=>boolean,jobs:boolean) {
@@ -50,7 +50,7 @@ export async function sourceCards(list:HTMLElement,valid:()=>boolean,jobs:boolea
       if (!jobs) action(head,'tmdb','scan','重新扫描')
       for (const p of source.providers) {
         if (jobs && !p.state) continue
-        const busy=p.state==='running'||p.state==='queued'
+        const busy=p.state==='waiting'||p.state==='running'||p.state==='queued'
         active ||= busy
         const group=node(card,'div','')
         group.dataset.provider=p.provider
