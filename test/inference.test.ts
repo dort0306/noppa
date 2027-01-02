@@ -148,8 +148,8 @@ test('an interrupted review migration reopens disabled',t=>{
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
   const file=join(dir,'db')
   const db=new DatabaseSync(file)
-  db.exec(steps.slice(0,-1).join('\n')+';PRAGMA user_version='+(steps.length-1))
-  db.exec('BEGIN IMMEDIATE;'+steps.at(-1))
+  db.exec(steps.slice(0,9).join('\n')+';PRAGMA user_version=9')
+  db.exec('BEGIN IMMEDIATE;'+steps[9])
   db.close()
   const lib=new Library(file)
   try { assert.equal(lib.inferenceStatus().enabled,false) } finally { lib.close() }

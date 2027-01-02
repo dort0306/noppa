@@ -26,34 +26,42 @@ export function localized(db:DatabaseSync,item:string,language:string) {
 
 type Hit = {id:number,name?:string,name_cn?:string,title?:string,date?:string,release_date?:string,first_air_date?:string}
 
-/** Only send extracted title evidence. No online call is made by scanning or browsing. */
+/** Search with validated filename evidence or an explicitly submitted title.
+ * Scanning and browsing never trigger a provider request. */
 export async function search(db:DatabaseSync,item:string,source:string,provider:Provider,
-  language:string,category:'tv'|'movie'='tv',request=fetch,refresh=false,signal?:AbortSignal,review?:Reviewer) {
+  language:string,category:'tv'|'movie'='tv',request=fetch,refresh=false,signal?:AbortSignal,review?:Reviewer,manual?:string) {
   if (!['zh-CN','ja-JP','en-US'].includes(language) || !['tv','movie'].includes(category)) throw Error('Invalid filters')
   const grant = () => db.prepare('SELECT * FROM grants WHERE source=? AND provider=? AND until_ms<=?')
     .get(source,provider,Date.now())
   if (!['bangumi','tmdb'].includes(provider) || typeof refresh!=='boolean') throw Error('Invalid search')
-  const input=localInput(db,item,source)
+  // An explicitly typed query needs a current binding, but not a completed parser job.
+  // Never substitute the raw filename if the user leaves the field blank.
+  const readInput=()=>manual===undefined ? localInput(db,item,source) :
+    db.prepare(`SELECT e.id,e.id evidence,i.revision currentRevision,i.season,i.episode
+      FROM items i JOIN bindings b ON i.id=b.item JOIN evidence e ON e.asset=b.asset
+      JOIN locations l USING(source,path,asset) WHERE i.id=? AND i.archived=0 AND e.source=?
+      ORDER BY e.id LIMIT 1`).get(item,source)
+  const input=readInput()
   if (!input) throw Error('No title evidence')
   const generation=()=>db.prepare('SELECT token FROM inference_grant').get()?.token
   const tokenAtStart=generation()
   const originalGrant=grant()?.token
-  const decision=tokenAtStart ? await enhance(db,item,source,signal,review) : undefined
+  const decision=tokenAtStart && manual===undefined ? await enhance(db,item,source,signal,review) : undefined
   // A pending review cannot be bypassed by a concurrent cache lookup or a second search.
   const checkCurrent=()=>{
-    const current=localInput(db,item,source)
+    const current=readInput()
     if (signal?.aborted || generation()!==tokenAtStart || current?.id!==input.id ||
         current?.currentRevision!==input.currentRevision) throw Error('Stale metadata')
   }
   checkCurrent()
   if (decision && ['running','stale','cancelled','conflict','invalid'].includes(decision.status))
     throw Error('Title review required')
-  const fields: {kind:string,value:string}[] = JSON.parse(String(input.parsed)).fields
-  const title = decision?.title ?? String(input.title)
+  const fields: {kind:string,value:string}[] = manual===undefined ? JSON.parse(String(input.parsed)).fields : []
+  const title = manual?.trim() ?? decision?.title ?? String(input.title)
   const year = fields.find(f=>f.kind==='year')?.value
-  if (title.length>160 || /[\\/:]/.test(title) || (!decision?.title && !fields.some(f=>f.kind==='title' && f.value===title))) throw Error('Unsafe title')
-  // Only validated filename evidence participates in cache lookup. Keep the cache local
-  // to a source, and never infer that two items with the same query are the same show.
+  if (!title || title.length>160 || /[\\/\0]/.test(title) || (manual===undefined && (title.includes(':') ||
+      (!decision?.title && !fields.some(f=>f.kind==='title' && f.value===title))))) throw Error('Unsafe title')
+  // Keep search results source-local, never infer shared identity from a query.
   const key=JSON.stringify([source,provider,category,language,title,year])
   const cached=refresh?undefined:db.prepare('SELECT * FROM search_cache WHERE key=?').get(key)
   const auth = grant()
@@ -70,7 +78,9 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
       if (grant()?.token!==auth!.token) throw Error('Grant expired')
       let response
       try {
-        response = await request(url,{method:body?'POST':'GET',body,headers,redirect:'error',signal:AbortSignal.timeout(5000)})
+        const timeout=AbortSignal.timeout(15000)
+        response = await request(url,{method:body?'POST':'GET',body,headers,redirect:'error',
+          signal:signal?AbortSignal.any([signal,timeout]):timeout})
       } catch {
         if (attempt===2) throw Error('Metadata unavailable')
         await new Promise(resolve=>setTimeout(resolve,250*2**attempt))
@@ -93,8 +103,8 @@ export async function search(db:DatabaseSync,item:string,source:string,provider:
     await call('https://api.themoviedb.org/3/search/'+category+'?'+query)
   const hits:Hit[] = cached ? JSON.parse(String(cached.hits)) : (bgm?result!.data:result!.results).slice(0,5)
   const unique = new Map(hits.filter(h=>Number.isSafeInteger(h.id)&&h.id>0).map(h=>[h.id,h]))
-  // Only fetch details for a single result. Even an exact match requires confirmation.
-  if (!cached && unique.size===1) {
+  // Manual lookup defers the detail request until the user applies a candidate.
+  if (manual===undefined && !cached && unique.size===1) {
     const id = [...unique.keys()][0]
     const detail = await call(bgm?'https://api.bgm.tv/v0/subjects/'+id :
       'https://api.themoviedb.org/3/'+category+'/'+id+'?language='+language)

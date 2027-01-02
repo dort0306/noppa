@@ -133,6 +133,13 @@ export const steps = [
       bundle TEXT, state TEXT, expires INTEGER, suggestion TEXT REFERENCES candidates,
       UNIQUE(candidate,revision,token,policy,bundle));
   `,
+  `
+    CREATE TABLE artwork(id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, mime TEXT NOT NULL, bytes BLOB NOT NULL);
+    CREATE TABLE presentations(id TEXT PRIMARY KEY, owner TEXT NOT NULL, provider TEXT NOT NULL,
+      external TEXT NOT NULL, language TEXT NOT NULL, title TEXT NOT NULL, overview TEXT,
+      released TEXT, score REAL, votes INTEGER, poster TEXT REFERENCES artwork,
+      backdrop TEXT REFERENCES artwork, UNIQUE(owner,provider));
+  `,
 ]
 
 /** Keep synchronous writes atomic even when multiple CLI processes compete. */

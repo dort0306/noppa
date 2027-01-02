@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { scan } from './scanner.ts'
+import { presentation, scrape, scrapeOptions } from './artwork.ts'
 
 /** Owns a SQLite connection. Wait for active scans before closing it. */
 export class Library {
@@ -61,6 +62,8 @@ export class Library {
     return this.db.prepare(`WITH gallery AS (
       SELECT i.id,i.title,i.episode,i.season,i.recognition,i.work,i.rowid AS added,p.position_ms,p.watched,
         coalesce(p.position_ms>0 AND p.watched=0,0) AS continuing,
+        (SELECT poster FROM presentations WHERE owner=coalesce(i.work,i.id) AND poster IS NOT NULL ORDER BY rowid DESC LIMIT 1) AS poster,
+        (SELECT score FROM presentations WHERE owner=coalesce(i.work,i.id) AND score IS NOT NULL ORDER BY rowid DESC LIMIT 1) AS score,
         (SELECT gallery_filename(e.path) FROM bindings b JOIN evidence e ON e.asset=b.asset WHERE b.item=i.id LIMIT 1) AS filename,
         (SELECT a.thumbnail FROM bindings b JOIN analysis a ON a.asset=b.asset
           WHERE b.item=i.id AND a.thumbnail IS NOT NULL LIMIT 1) AS thumbnail
@@ -173,6 +176,16 @@ export class Library {
     return search(this.db,item,source,provider,language,category,request,refresh,signal)
   }
   localized(item:string,language:string) { return localized(this.db,item,language) }
+  presentation(item:string) { return presentation(this.db,item) }
+  scrapeOptions(item:string) { return scrapeOptions(this.db,item) }
+  artwork(id:string) { return this.db.prepare('SELECT mime,bytes FROM artwork WHERE id=?').get(id) }
+  lookup(item:string,source:string,provider:Provider,language:string,category:'tv'|'movie',title:string,
+    refresh=false,signal?:AbortSignal,request=fetch) {
+    return search(this.db,item,source,provider,language,category,request,refresh,signal,undefined,title)
+  }
+  scrape(item:string,candidate:string,revision:number,previous:string,request=fetch,signal?:AbortSignal) {
+    return scrape(this.db,item,candidate,revision,previous,request,signal)
+  }
   worker(signal?:AbortSignal) { return worker(this.db,signal) }
   jobs() { return this.db.prepare('SELECT id,kind,target,version,state,attempt,error FROM jobs').all() }
   retry(id:number) {

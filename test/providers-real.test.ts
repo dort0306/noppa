@@ -25,6 +25,13 @@ for (const provider of ['bangumi','tmdb'] as const) test('live search and cache 
   const ids=await lib.search(item,source,provider,'zh-CN')
   const candidate=lib.review(item).find(c=>ids.includes(String(c.id)) && /^(葬送的芙莉莲|葬送的芙莉蓮|葬送のフリーレン)$/.test(String(c.title)))
   assert.ok(candidate,'Missing expected public title')
+  const applied=await lib.scrape(item,String(candidate.id),0,'')
+  const profile=lib.presentation(item)
+  t.diagnostic(provider+' poster='+!!profile.poster+' backdrop='+!!profile.backdrop+' overview='+String(profile.rows[0].overview || '').length+' score='+profile.rows[0].score)
+  assert.deepEqual(applied.failed,[])
+  assert.ok(profile.rows[0].overview && profile.rows[0].score)
+  assert.ok(lib.artwork(String(profile.poster))?.bytes)
+  if (provider==='tmdb') assert.ok(lib.artwork(String(profile.backdrop))?.bytes)
   lib.confirm(item,0,String(candidate.id))
   lib.authorize(source,provider,false)
   // Cache lookup must not need an active grant or repeat the live search.
