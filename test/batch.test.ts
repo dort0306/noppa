@@ -132,3 +132,30 @@ test('locking another episode during download blocks an automatic work-wide upda
   assert.equal(lib.detail(sibling).item.title,'Corrected')
   assert.equal(lib.presentation(sibling).rows.length,0)
 })
+
+test('numeric title prefixes survive inference and rescan repairs old projections without overriding edits',async t=>{
+  const title='16bit的感动 ANOTHER LAYER'
+  const {lib,source,file}=await fixture(t,[title+' - 01'])
+  const {worker}=await import('../packages/core/jobs.ts')
+  const db=new DatabaseSync(file)
+  try {
+    await worker(db,undefined,source)
+    const item=String(lib.items()[0].id)
+    assert.equal(lib.detail(item).item.title,title)
+    // Reproduce the old model projection while retaining its raw evidence.
+    const parsed=JSON.parse(String(db.prepare('SELECT parsed FROM evidence').get()?.parsed))
+    const field=parsed.fields.find((f:{kind:string})=>f.kind==='title')
+    field.start=2
+    field.value=title.slice(2)
+    db.prepare('UPDATE evidence SET parsed=?').run(JSON.stringify(parsed))
+    db.prepare('UPDATE candidates SET title=?').run(field.value)
+    lib.edit(item,0,'title','Manual')
+    await lib.scan(source)
+    assert.equal(lib.detail(item).item.title,'Manual')
+    lib.unlock(item,1,'title')
+    assert.equal(lib.detail(item).item.title,title)
+    const count=lib.review(item).length
+    await lib.scan(source)
+    assert.equal(lib.review(item).length,count)
+  } finally {db.close()}
+})

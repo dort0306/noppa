@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { basename, join, sep } from 'node:path'
+import { repairTitle } from './recognition.ts'
 import { readDirectory, recognize } from './source.ts'
 
 // Tests can substitute a reader to control failure and cancellation timing.
@@ -51,6 +52,7 @@ export async function scan(db: DatabaseSync, source: string, options: Options = 
   const coverage = db.prepare('INSERT INTO coverage VALUES(?,?,?)')
   // Prepare once per scan to avoid recompiling SQL for each video.
   const lookup = db.prepare('SELECT asset,bytes,observed modified FROM locations JOIN assets ON assets.id=asset WHERE source=? AND path=?')
+  const cached=db.prepare('SELECT id,parsed FROM evidence WHERE source=? AND path=? AND asset=? AND parsed IS NOT NULL')
   const save = db.prepare(`INSERT INTO locations VALUES(?,?,?,?,'available',?,?)
     ON CONFLICT(source,path) DO UPDATE SET asset=excluded.asset,state='available',seen=excluded.seen,observed=excluded.observed`)
   const item = db.prepare('INSERT INTO items(id,title,episode,recognition) VALUES(?,?,?,?)')
@@ -101,6 +103,9 @@ export async function scan(db: DatabaseSync, source: string, options: Options = 
             item.run(itemId,match.title,match.number,match.state)
             asset.run(assetId,video.bytes,video.modified)
             bind.run(itemId,assetId)
+          } else if (/^(?:\[[^\]]+\])?[\s._(-]*\d+\p{L}/u.test(video.name)) {
+            const evidence=cached.get(source,path,old.asset)
+            if (evidence) repairTitle(db,String(evidence.id),video.name,String(evidence.parsed))
           }
           // Refresh seen even for unchanged files so the absence check below keeps them available.
           save.run(source,path,parent,assetId!,id,video.modified)

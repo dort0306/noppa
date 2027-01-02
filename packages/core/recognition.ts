@@ -52,6 +52,30 @@ function fallback(raw: string) {
   return {raw,version:'rules-1',fields,warnings}
 }
 
+function restorePrefix(raw:string,fields:ReturnType<typeof fallback>['fields'],local=fallback(raw)) {
+  let changed=false
+  // Restore a contiguous numeric prefix only at a rule-confirmed title boundary.
+  // Leave the original inference spans untouched for diagnostics.
+  for (const field of fields) {
+    if (field.kind!=='title' || !/^\p{L}/u.test(field.value)) continue
+    const prefix=local.fields.find(f=>f.kind==='title' && f.start<field.start &&
+      /^\d+$/.test(raw.slice(f.start,field.start)))
+    if (prefix) {
+      changed=true
+      field.start=prefix.start
+      field.value=raw.slice(field.start,field.end)
+    }
+  }
+  return changed
+}
+
+/** Repair old projections on rescan without rerunning inference or modifying raw spans. */
+export function repairTitle(db:DatabaseSync,id:string,raw:string,json:string) {
+  const parsed=JSON.parse(json)
+  if (parsed.raw===raw && Array.isArray(parsed.fields) && restorePrefix(raw,parsed.fields))
+    recordParse(db,id,parsed)
+}
+
 /** Keep the original model spans for review, even when catalog safeguards override a guess. */
 export function parseFilename(raw:string) {
   const local=fallback(raw)
@@ -64,6 +88,7 @@ export function parseFilename(raw:string) {
       if (start===undefined || end===undefined || end<=start) throw Error('Invalid span')
       return {start,end,kind:kinds[label]??label.toLowerCase(),value:raw.slice(start,end)}
     })
+    restorePrefix(raw,fields,local)
     // A release group, a movie ordinal and an episode range must never become an automatic match.
     const group=local.fields.find(f=>f.kind==='group')
     const range=local.warnings.includes('range-needs-boundaries')
